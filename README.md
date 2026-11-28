@@ -1054,6 +1054,7 @@ PR のレビューを Claude に任せます。API は Claude Platform を **Wor
 - その結果を **PR のレビューとして出す**。指摘があれば **Request changes**、無ければ **Approve**。判定はワークフローが機械的に行う（インラインコメントの有無）。**判定はどの PR にも必ず出す**（下記「判定は必ず出す」）。
 - コメントも判定も `GITHUB_TOKEN` で付けるので、名義は `github-actions[bot]` になる。
 - リポジトリ固有の観点（「挙動を変えたら README も直す」など）は **CLAUDE.md に書く**。プラグインはそれに照らしてレビューする。
+- モデルは **別名 `opus`** で指定する（`claude-review.mjs` の `MODEL`）。版（`claude-opus-5-5` など）を書くと、新しい Opus が出るたびに書き換えが要るため。別名は Agent SDK が、その版の知っている最新の Opus に解決する（SDK は固定しているので、新しいモデルに移るのは SDK を上げたとき）。
 - プラグインは **commit を固定** する（Agent SDK も固定）。以前は毎回最新を取っていたが、2026-10 にプラグインが `anthropics/claude-code` から `anthropics/claude-plugins-official` へ移ったとき、再レビューが落ちた。
   - 固定は git submodule（`.github/claude-plugins-official`、`.gitmodules`）で行う。取得元には tag も release も無く、Actions でも npm のパッケージでもないので、Dependabot（`gitsubmodule`）が追えるのは submodule だけのため。submodule はチェックアウトしなくてよい（CI も取り出さない）。
   - `review` ジョブは、submodule に記録された commit から `plugins/code-review` だけを取り出して使う（`.github/scripts/claude-review-plugin.sh`）。

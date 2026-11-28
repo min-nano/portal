@@ -41,7 +41,9 @@ import { readFile } from 'node:fs/promises';
 import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 
-const MODEL = 'claude-opus-5-5';
+// モデルは別名（opus）で指定し、版を固定しない。別名は Agent SDK が、その版の
+// 知っている最新の Opus に解決するので、SDK を上げれば書き換えずに新しい Opus に移る。
+const MODEL = 'opus';
 const OIDC_AUDIENCE = 'https://api.anthropic.com';
 
 function required(name) {
