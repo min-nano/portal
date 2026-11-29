@@ -2247,6 +2247,93 @@ describe('確かめる', () => {
   });
 });
 
+describe('結合したときの大きさ', () => {
+  /** 開き直す（覚えておいた上限の目安を読むところから）。 */
+  async function reopen() {
+    vi.resetModules();
+    installPage();
+    await import('../src/pdf-book-merger/main.js');
+    await mocks.prepare();
+  }
+
+  it('結合する前は見積もりを、上限の目安（既定 40 MB）に対する割合の棒と一緒に出す', async () => {
+    expect($('sizeBox').hidden).toBe(true);
+    expect($('sizeLimit').value).toBe('40');
+    await addBook();
+    expect($('sizeBox').hidden).toBe(false);
+    expect($('sizeText').textContent).toBe('結合後の大きさ（見積もり）: 約 0.0 MB（上限の目安 40 MB の 0%）');
+    expect($('sizeWarn').hidden).toBe(true);
+    expect($('sizeMark').hidden).toBe(true);
+    expect($('sizeBar').classList.contains('over')).toBe(false);
+    expect($('sizeBar').getAttribute('aria-valuenow')).toBe('0');
+  });
+
+  it('上限の目安を超えたら、知らせ、棒の上限の目安の位置に印を付ける。目安は覚えておく', async () => {
+    await addBook();
+    $('sizeLimit').value = '0.0001';
+    $('sizeLimit').dispatchEvent(new Event('input'));
+    expect($('sizeWarn').hidden).toBe(false);
+    expect($('sizeWarn').textContent).toMatch(/^上限の目安を超えています。Google ドライブで中身を検索できるようにするには、\d+ ファイルほどに分けてください。$/);
+    expect($('sizeBar').classList.contains('over')).toBe(true);
+    expect($('sizeMark').hidden).toBe(false);
+    expect(parseFloat($('sizeMark').style.left)).toBeLessThan(100);
+    expect($('sizeFill').style.width).toBe('100%');
+    expect(localStorage.getItem('pdf-book-merger:size-limit-mb')).toBe('0.0001');
+    // 正の数でない目安は、既定として比べる。
+    $('sizeLimit').value = '';
+    $('sizeLimit').dispatchEvent(new Event('input'));
+    expect($('sizeText').textContent).toContain('上限の目安 40 MB');
+
+    localStorage.setItem('pdf-book-merger:size-limit-mb', '25');
+    await reopen();
+    expect($('sizeLimit').value).toBe('25');
+  });
+
+  it('結合したら、結合した PDF の大きさを出す', async () => {
+    await addBook();
+    $('mergeBtn').click();
+    await vi.waitFor(() => expect($('downloadBtn').disabled).toBe(false));
+    expect($('sizeText').textContent).toMatch(/^結合した PDF の大きさ: 約 0\.0 MB（上限の目安 40 MB の 0%）$/);
+  });
+
+  it('調べている途中のファイルがあれば、調べ終えたファイルの分と書く', async () => {
+    drop([file('猫_奇数.pdf', pdf(ODD))]);
+    await settled(1);
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    const render = mocks.renderPageImage.getMockImplementation();
+    mocks.renderPageImage.mockImplementation(async (doc, index, ...rest) => {
+      if (doc.spec.pages[index].id === 'e8') await gate;
+      return render(doc, index, ...rest);
+    });
+    drop([file('猫_偶数.pdf', pdf(EVEN))]);
+    await vi.waitFor(() => expect($('sizeText').textContent).toContain('。調べ終えたファイルの分です'));
+    release();
+    await settled(2);
+    expect($('sizeText').textContent).not.toContain('調べ終えたファイルの分');
+  });
+
+  it('この端末に覚えておけなくても使える', async () => {
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('使えない');
+    });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('使えない');
+    });
+    try {
+      await reopen();
+      expect($('sizeLimit').value).toBe('40');
+      await addBook();
+      $('sizeLimit').value = '30';
+      $('sizeLimit').dispatchEvent(new Event('input'));
+      expect($('sizeText').textContent).toContain('上限の目安 30 MB');
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+    }
+  });
+});
+
 describe('結合と検証', () => {
   it('結合した PDF を読み直して検証し、ダウンロードできるようにする', async () => {
     await addBook();
