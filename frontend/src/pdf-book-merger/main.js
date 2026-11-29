@@ -1411,20 +1411,18 @@ function renderSize() {
   if (!order.length) return;
   const limit = parseLimit($('sizeLimit').value);
   const bytes = merged ? merged.size : order.reduce((sum, entry) => sum + pageOf(entry).bytes, 0);
-  const { ratio, over, parts } = compareToLimit(bytes, limit);
-  const percent = Math.round(ratio * 100);
+  const { ratio, over, percent, parts } = compareToLimit(bytes, limit);
   const pending = !merged && files.some((file) => file.status !== 'ready' && file.status !== 'error');
   $('sizeText').textContent =
     `${merged ? '結合した PDF の大きさ' : '結合後の大きさ（見積もり）'}: 約 ${megabytes(bytes)}` +
     `（上限の目安 ${limit} MB の ${percent}%）` +
     (pending ? '。調べ終えたファイルの分です' : '');
   $('sizeWarn').hidden = !over;
-  $('sizeWarn').textContent = over
-    ? `上限の目安を超えています。Google ドライブで中身を検索できるようにするには、${parts} ファイルほどに分けてください。`
-    : '';
+  $('sizeWarn').textContent = over ? `上限の目安を超えています。目安に収めるには、${parts} ファイルほどに分ける必要があります。` : '';
   const bar = $('sizeBar');
   bar.classList.toggle('over', over);
-  bar.setAttribute('aria-valuenow', String(percent));
+  // 棒の値は 100 まで（超えた分は、読み上げの文で伝える）。
+  bar.setAttribute('aria-valuenow', String(Math.min(100, percent)));
   bar.setAttribute('aria-valuetext', `上限の目安の ${percent}%`);
   // 上限を超えたら、棒の全体を大きさにして、上限の目安の位置に印を付ける。
   $('sizeFill').style.width = `${Math.min(100, ratio * 100)}%`;
@@ -2557,7 +2555,8 @@ function wireUp() {
   });
   $('sizeLimit').value = String(parseLimit(savedLimit() ?? String(DEFAULT_LIMIT_MB)));
   $('sizeLimit').addEventListener('input', () => {
-    saveLimit($('sizeLimit').value);
+    // 覚えるのは、目安として読める値だけ（打ち直している途中の空欄などは覚えない）。
+    if (Number($('sizeLimit').value) > 0) saveLimit($('sizeLimit').value);
     renderSize();
   });
   $('mergeBtn').addEventListener('click', mergeAndVerify);

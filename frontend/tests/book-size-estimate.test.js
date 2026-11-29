@@ -9,6 +9,13 @@ describe('pageByteEstimates（頁ごとの大きさの見積もり）', () => {
     expect(pageByteEstimates(1000, scans, 4)).toEqual([550, 150, 150, 150]);
   });
 
+  it('何頁も同じ画像を使っていれば、最初に使う頁でだけ数える（結合しても 1 度だけ写る）', () => {
+    const shared = new Uint8Array(600);
+    const scans = [{ images: [{ jpeg: shared }] }, { images: [{ jpeg: shared }] }, { images: [{ jpeg: shared }] }];
+    // 残り 1000 - 600 = 400 を 4 頁で割る。
+    expect(pageByteEstimates(1000, [...scans, null], 4)).toEqual([700, 100, 100, 100]);
+  });
+
   it('JPEG の和がファイルより大きくても、残りは 0 とする。頁の無いファイルは空', () => {
     expect(pageByteEstimates(100, [{ images: [{ jpeg: new Uint8Array(300) }] }], 1)).toEqual([300]);
     expect(pageByteEstimates(100, [], 0)).toEqual([]);
@@ -17,10 +24,13 @@ describe('pageByteEstimates（頁ごとの大きさの見積もり）', () => {
 
 describe('compareToLimit（上限の目安と比べる）', () => {
   it('割合・超えたか・上限の目安に収めるのに要るファイルの数を返す', () => {
-    expect(compareToLimit(20 * MEGABYTE, 40)).toEqual({ ratio: 0.5, over: false, parts: 1 });
-    expect(compareToLimit(40 * MEGABYTE, 40)).toEqual({ ratio: 1, over: false, parts: 1 });
-    expect(compareToLimit(100 * MEGABYTE, 40)).toEqual({ ratio: 2.5, over: true, parts: 3 });
+    expect(compareToLimit(20 * MEGABYTE, 40)).toEqual({ ratio: 0.5, over: false, percent: 50, parts: 1 });
+    expect(compareToLimit(40 * MEGABYTE, 40)).toEqual({ ratio: 1, over: false, percent: 100, parts: 1 });
+    expect(compareToLimit(100 * MEGABYTE, 40)).toEqual({ ratio: 2.5, over: true, percent: 250, parts: 3 });
     expect(compareToLimit(0, 40).parts).toBe(1);
+    // 超えていれば、百分率は切り上げる（100% と出しながら超えたと知らせない）。
+    expect(compareToLimit(40.1 * MEGABYTE, 40)).toMatchObject({ over: true, percent: 101 });
+    expect(compareToLimit(39.9 * MEGABYTE, 40)).toMatchObject({ over: false, percent: 100 });
   });
 });
 

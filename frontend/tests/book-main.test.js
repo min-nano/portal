@@ -2273,16 +2273,20 @@ describe('結合したときの大きさ', () => {
     $('sizeLimit').value = '0.0001';
     $('sizeLimit').dispatchEvent(new Event('input'));
     expect($('sizeWarn').hidden).toBe(false);
-    expect($('sizeWarn').textContent).toMatch(/^上限の目安を超えています。Google ドライブで中身を検索できるようにするには、\d+ ファイルほどに分けてください。$/);
+    expect($('sizeWarn').textContent).toMatch(/^上限の目安を超えています。目安に収めるには、\d+ ファイルほどに分ける必要があります。$/);
     expect($('sizeBar').classList.contains('over')).toBe(true);
+    // 棒の値は 100 まで。超えた分は読み上げの文で伝える。
+    expect($('sizeBar').getAttribute('aria-valuenow')).toBe('100');
+    expect(Number($('sizeBar').getAttribute('aria-valuetext').match(/(\d+)%/)[1])).toBeGreaterThan(100);
     expect($('sizeMark').hidden).toBe(false);
     expect(parseFloat($('sizeMark').style.left)).toBeLessThan(100);
     expect($('sizeFill').style.width).toBe('100%');
     expect(localStorage.getItem('pdf-book-merger:size-limit-mb')).toBe('0.0001');
-    // 正の数でない目安は、既定として比べる。
+    // 正の数でない目安は、既定として比べ、覚えない（打ち直している途中の空欄など）。
     $('sizeLimit').value = '';
     $('sizeLimit').dispatchEvent(new Event('input'));
     expect($('sizeText').textContent).toContain('上限の目安 40 MB');
+    expect(localStorage.getItem('pdf-book-merger:size-limit-mb')).toBe('0.0001');
 
     localStorage.setItem('pdf-book-merger:size-limit-mb', '25');
     await reopen();
