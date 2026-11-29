@@ -79,6 +79,7 @@ vi.mock('../src/pdf-book-merger/pdf-source.js', () => ({
     };
   },
   closePdf: (...args) => mocks.closePdf(...args),
+  fontReleases: async (doc) => doc.spec.fontReleases ?? 0,
   readOutline: async (doc) => {
     if (doc.spec.outlineError) throw new Error('しおりを読めない');
     return new Map(doc.spec.pages.flatMap((page, index) => (page.outline ? [[index, page.outline]] : [])));
@@ -313,9 +314,9 @@ describe('分ける PDF を読む', () => {
     await opened();
     expect(mocks.openOptions.transfer).toBe(true);
     expect((await mocks.openOptions.reload()).length).toBe(bytes.length);
-    choose('ラベル.pdf', pdf([body('a')], { labelsError: true }));
+    choose('ラベル.pdf', pdf([body('a')], { labelsError: true, fontReleases: 3 }));
     await vi.waitFor(() => expect($('sourceInfo').textContent).toContain('ラベル.pdf'));
-    expect(logText()).toContain('頁ラベル なし');
+    expect(logText()).toContain('頁ラベル なし、頁ごとに書体が違うので、読んだ書体を 3 回手放しました');
     // 開いてから読めなくなったら、開いた PDF を閉じる（前の PDF と、読みかけの PDF の 2 つ）。
     mocks.closePdf.mockClear();
     choose('しおり.pdf', pdf([body('a')], { outlineError: true }));
@@ -745,6 +746,30 @@ describe('分けて保存する', () => {
     expect(mocks.writeMergedPdfs.mock.calls.map(([options]) => options.parts.length)).toEqual([8, 8, 4]);
     expect($('verifyResult').textContent).toContain('20 ファイル・計 20 頁すべて');
     expect(mocks.writeMergedPdfs.mock.calls[2][0].parts[0].title).toBe('長い本_17');
+  });
+
+  it('分けたあとに分け方が変わったら、分けたファイルを捨てる（変わらなければ残す）', async () => {
+    choose('本.pdf', book());
+    await opened();
+    $('splitBtn').click();
+    await vi.waitFor(() => expect($('zipBtn').disabled).toBe(false));
+    change($('limitPages'), '');
+    expect($('zipBtn').disabled).toBe(false);
+    change($('limitPages'), '5');
+    expect($('zipBtn').disabled).toBe(true);
+    expect($('verifyResult').hidden).toBe(true);
+  });
+
+  it('分けたあとに別の PDF を選んだら、分けたファイルと検証の結果を捨てる', async () => {
+    choose('本.pdf', book());
+    await opened();
+    $('splitBtn').click();
+    await vi.waitFor(() => expect($('verifyResult').hidden).toBe(false));
+    choose('別の本.pdf', pdf([body('x')]));
+    await vi.waitFor(() => expect($('sourceInfo').textContent).toContain('別の本'));
+    expect($('verifyResult').hidden).toBe(true);
+    expect($('zipBtn').disabled).toBe(true);
+    expect($('partDownloads').hidden).toBe(true);
   });
 
   it('iPhone で大きいものはダウンロードにし、共有シートに渡したらそう記録する', async () => {

@@ -654,10 +654,10 @@ export function splitRanges(count, starts) {
  */
 export function partFileName(name, index, count, label = '') {
   if (count <= 1) return name;
-  const stem = name.replace(/\.pdf$/i, '');
+  let stem = name.replace(/\.pdf$/i, '');
   const number = String(index + 1).padStart(String(count).length, '0');
-  // 名前が長すぎるときは、区切りの名前を短くする（多くのファイルシステムは
-  // UTF-8 で 255 バイトまで。日本語は 1 字 3 バイト）。
+  // 名前が長すぎるときは、区切りの名前を短くし、それでも長ければ元の名前も短くする（多くの
+  // ファイルシステムは UTF-8 で 255 バイトまで。日本語は 1 字 3 バイト）。
   const bytes = (text) => new TextEncoder().encode(text).length;
   let chars = Array.from(label);
   const nameOf = () => {
@@ -666,6 +666,13 @@ export function partFileName(name, index, count, label = '') {
     return `${stem}_${number}${cut ? `_${cut}` : ''}.pdf`;
   };
   while (chars.length && bytes(nameOf()) > NAME_BYTES) chars = chars.slice(0, -1);
+  // 区切りの名前を外しても長すぎれば（元の名前が長いとき）、元の名前も短くする。
+  let stemChars = Array.from(stem);
+  while (stemChars.length > 1 && bytes(nameOf()) > NAME_BYTES) {
+    stemChars = stemChars.slice(0, -1);
+    // 元の名前は sanitizeFileName を通してあるので、頭の字は点・空白でなく、切っても空にならない。
+    stem = sanitizeFileName(stemChars.join(''));
+  }
   return nameOf();
 }
 

@@ -16,7 +16,7 @@ import { startPage } from '../page-start.js';
 import { pickFile } from '../drive-picker.js';
 import { ensurePdfExtension } from '../pdf-file-ops.js';
 import { downloadDriveFile } from '../pdf-book-merger/drive-download.js';
-import { closePdf, openPdf, readOutline, readPageText, renderPreview } from '../pdf-book-merger/pdf-source.js';
+import { closePdf, fontReleases, openPdf, readOutline, readPageText, renderPreview } from '../pdf-book-merger/pdf-source.js';
 import { findScanImages } from '../pdf-book-merger/scan-images.js';
 import { groupLines, normalizeDigits } from '../pdf-book-merger/page-numbers.js';
 import { pageDigests, writeMergedPdfs } from '../pdf-book-merger/merge.js';
@@ -193,7 +193,7 @@ function labelNumber(label) {
 async function openSource(picked) {
   const run = ++generation;
   closeSource();
-  output = null;
+  discardOutput();
   manualSplits = null;
   selectedKey = '';
   showMessage('');
@@ -224,6 +224,8 @@ async function openSource(picked) {
     const labels = await doc.getPageLabels().catch(() => null);
     const pages = [];
     for (let index = 0; index < count; index++) {
+      // 読んでいる間に選び直されたら、読むのをやめる（閉じるのは catch）。
+      if (run !== generation) throw new Error('選び直されました');
       let items = [];
       try {
         ({ items } = await readPageText(doc, index));
@@ -249,15 +251,15 @@ async function openSource(picked) {
         await breathe();
       }
     }
-    // 読んでいる間に選び直されたら、読んだものは捨てる（閉じるのは catch）。
-    if (run !== generation) throw new Error('選び直されました');
+    // 頁ごとに別の書体を持つ PDF で、読んだ書体を手放した回数（pdf-source.js の noteFonts）。
+    const releases = await fontReleases(doc);
     source = { name: picked.name, blob, size, doc, pages, labelRanges: labelRanges(labels) };
     doc = null;
     const headings = pages.filter((page) => page.heading).length;
     const runs = pages.filter((page) => page.running).length;
     log(
       `「${picked.name}」を調べました（${count} 頁、しおり ${outline.size}、見出し ${headings} 頁、柱 ${runs} 頁、` +
-        `頁ラベル ${labels ? 'あり' : 'なし'}、${seconds(started)}）`
+        `頁ラベル ${labels ? 'あり' : 'なし'}${releases ? `、頁ごとに書体が違うので、読んだ書体を ${releases} 回手放しました` : ''}、${seconds(started)}）`
     );
     hideProgress();
     $('outputName').value = ensurePdfExtension(picked.name, '分けた PDF.pdf');
@@ -1197,7 +1199,11 @@ function wireUp() {
   $('limitMegabytes').addEventListener('change', (event) => setLimit('megabytes', event.target));
   $('limitPages').addEventListener('change', (event) => setLimit('pages', event.target));
   $('autoBtn').addEventListener('click', autoSplits);
-  $('outputName').addEventListener('input', () => refresh());
+  // 名前は区切りの候補を変えないので、分けたファイルの名前だけを描き直す（打つたびに分け方を求め直さない）。
+  $('outputName').addEventListener('input', () => {
+    if (output && output.key !== planKey()) discardOutput();
+    renderPlan();
+  });
   $('splitBtn').addEventListener('click', splitAndVerify);
   $('zipBtn').addEventListener('click', downloadZip);
   $('trainingBtn').addEventListener('click', saveTrainingData);

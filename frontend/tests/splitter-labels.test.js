@@ -23,6 +23,19 @@ describe('labelRanges（頁ごとの頁ラベルの文字を、頁ラベルの�
     expect(pageLabelTexts(ranges, labels.length)).toEqual(labels);
   });
 
+  it('0 と、頭に 0 のある番号は、前置きの文字だけの頁ラベルにする（頁ラベルの番号では書けない）', () => {
+    const labels = ['0', '007', '008', '2-03', '1'];
+    const ranges = labelRanges(labels);
+    expect(ranges).toEqual([
+      { start: 0, style: null, prefix: '0', first: 1 },
+      { start: 1, style: null, prefix: '007', first: 1 },
+      { start: 2, style: null, prefix: '008', first: 1 },
+      { start: 3, style: null, prefix: '2-03', first: 1 },
+      { start: 4, style: 'D', prefix: '', first: 1 },
+    ]);
+    expect(pageLabelTexts(ranges, labels.length)).toEqual(labels);
+  });
+
   it('頁ラベルの無い PDF は空', () => {
     expect(labelRanges(null)).toEqual([]);
     expect(labelRanges([])).toEqual([]);

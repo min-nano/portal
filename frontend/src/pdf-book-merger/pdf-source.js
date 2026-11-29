@@ -362,7 +362,7 @@ export const NEW_FONT_PAGES = 4;
 
 /**
  * 文書 → 書体の数え。seen: 手放してから見た書体の名前、fresh: 手放してから新しい
- * 書体を持ち込んだ頁の数、limit: fresh がこれを超えたら手放す、pages: 頁ごとの書体、
+ * 書体を持ち込んだ頁の数（NEW_FONT_PAGES を超えたら手放す）、pages: 頁ごとの書体、
  * busy: 読んでいる・描いている途中の約束、cleaning: 手放している最中なら、その約束、
  * releases: 手放せた回数。
  */
@@ -374,7 +374,6 @@ function budgetOf(doc) {
     budget = {
       seen: new Set(),
       fresh: 0,
-      limit: NEW_FONT_PAGES,
       pages: new Map(),
       busy: new Set(),
       cleaning: null,
@@ -418,7 +417,7 @@ function noteFonts(doc, index) {
   const fresh = names.filter((name) => !budget.seen.has(name));
   for (const name of fresh) budget.seen.add(name);
   if (fresh.length) budget.fresh++;
-  if (budget.fresh <= budget.limit || budget.cleaning) return;
+  if (budget.fresh <= NEW_FONT_PAGES || budget.cleaning) return;
   budget.cleaning = (async () => {
     // すぐに済んでも、cleaning を入れてから片付けるように、いったん待つ。
     await null;
@@ -449,16 +448,7 @@ async function cleanupOf(doc) {
   }
 }
 
-/**
- * 書体を読み込んだ頁を読むたびに手放すようにする（結合した PDF の検証。結合と
- * 検証はいちばんメモリを使うので、書体を溜めない。手放した書体は次の頁で読み込み
- * 直すので、全頁で同じ書体を使う本でも毎頁手放す。前からの検証と同じ）。
- */
-export function keepFewFonts(doc) {
-  budgetOf(doc).limit = 0;
-}
-
-/** その文書で書体を手放せた回数（記録に出す。手放している最中なら、終えるのを待つ）。 */
+/** その文書で書体を手放せた回数（PDF 分割ツールが記録に出す。手放している最中なら、終えるのを待つ）。 */
 export async function fontReleases(doc) {
   await fontsSettled(doc);
   return budgets.get(doc)?.releases ?? 0;

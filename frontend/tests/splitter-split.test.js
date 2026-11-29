@@ -389,9 +389,15 @@ describe('splitRanges / partFileName', () => {
     const long = partFileName(`${'あ'.repeat(70)}.pdf`, 1, 3, 'い'.repeat(40));
     expect(new TextEncoder().encode(long).length).toBeLessThanOrEqual(240);
     expect(long).toMatch(/^あ{70}_2_い+\.pdf$/);
-    expect(partFileName(`${'あ'.repeat(80)}.pdf`, 1, 3, 'い'.repeat(5))).toBe(`${'あ'.repeat(80)}_2.pdf`);
+    // 区切りの名前を外しても長すぎれば、元の名前も短くする（あ 80 字 = 240 バイトに「_2.pdf」で 246 バイト）。
+    expect(partFileName(`${'あ'.repeat(80)}.pdf`, 1, 3, 'い'.repeat(5))).toBe(`${'あ'.repeat(78)}_2.pdf`);
     // 切ったところに残った終わりの点・空白は除く。
     expect(partFileName(`${'a'.repeat(223)}.pdf`, 1, 3, 'Chapter 3. Intro')).toBe(`${'a'.repeat(223)}_2_Chapter 3.pdf`);
+    // 切ったところの終わりの点・空白も除く。
+    const longer = partFileName(`${'う'.repeat(90)}.pdf`, 1, 3, '第2章');
+    expect(new TextEncoder().encode(longer).length).toBeLessThanOrEqual(240);
+    expect(longer).toMatch(/^う+_2\.pdf$/);
+    expect(partFileName(`${'b'.repeat(233)} .x.pdf`, 0, 3)).toBe(`${'b'.repeat(233)}_1.pdf`);
   });
 });
 

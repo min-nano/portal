@@ -350,23 +350,6 @@ describe('書体を手放す', () => {
     expect(cleanups(doc)).toBe(4);
   });
 
-  it('結合した PDF の検証では、書体を読み込んだ頁を読むたびに手放す', async () => {
-    vi.stubGlobal('navigator', { userAgent: CHROME });
-    globalThis.__fonts = (pageNumber) => [`g_d0_f${pageNumber}`];
-    const doc = await source.openPdf(new Uint8Array([1]));
-    source.keepFewFonts(doc);
-    await read(doc, [0, 1, 2]);
-    expect(await source.fontReleases(doc)).toBe(3);
-    // 手放した書体は次の頁で読み込み直すので、同じ書体でも手放す。
-    globalThis.__fonts = () => ['g_d0_f99'];
-    await read(doc, [3, 4]);
-    expect(await source.fontReleases(doc)).toBe(5);
-    // 書体を使わない頁（文字の無い頁）では手放さない。
-    globalThis.__fonts = () => [];
-    await read(doc, [5, 6]);
-    expect(await source.fontReleases(doc)).toBe(5);
-  });
-
   it('同じ頁を読み直しても、書体の名前は最初に読んだときのものを使う（手放したあとの付け直しに惑わされない）', async () => {
     vi.stubGlobal('navigator', { userAgent: CHROME });
     globalThis.__fonts = (pageNumber) => [`g_d0_f${pageNumber}`];

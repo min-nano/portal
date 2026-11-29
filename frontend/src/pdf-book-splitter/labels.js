@@ -4,7 +4,7 @@
 // 頁ラベルを付けたいが、pdf-lib は頁を写すときに頁ラベルを写さないので、頁ごとの文字を、
 // 頁ラベルの範囲（その頁から、前置きの文字・番号の書き方・最初の番号。merge.js の setPageLabels の
 // 形）に戻す。番号は算用数字と小文字のローマ数字だけを読み、ほかは前置きの文字だけの範囲にする
-// （同じ文字の頁が続けば 1 つの範囲）。範囲は、そのファイルの頁に切り出して書く（split.js の
+// （同じ文字の頁が続けば 1 つの範囲。0 と頭に 0 のある番号も）。範囲は、そのファイルの頁に切り出して書く（split.js の
 // sliceLabelRanges）。
 //
 // DOM には触らない（テストで縛るため）。
@@ -53,8 +53,10 @@ function toRoman(number) {
 /** 頁ラベルの文字を、前置きの文字・番号の書き方（D・r・無し）・番号に分ける。 */
 function parseLabel(label) {
   // 前置きは短い方から試すので、番号は終わりの数字すべてになる。
-  const decimal = label.match(/^(.*?)(\d+)$/);
-  if (decimal) return { prefix: decimal[1], style: 'D', number: Number(decimal[2]) };
+  // 0 と、頭に 0 のある番号（「007」）は、頁ラベルの番号の書き方（1 から、頭の 0 を付けない）で書けないので、
+  // 前置きの文字だけの頁ラベルにする。
+  const decimal = label.match(/^(.*?)([1-9]\d*)$/);
+  if (decimal && !/\d$/.test(decimal[1])) return { prefix: decimal[1], style: 'D', number: Number(decimal[2]) };
   const roman = label.match(/^(.*?)([ivxlcdm]+)$/);
   const value = roman ? romanValue(roman[2]) : null;
   if (value !== null && !/[a-z]$/i.test(roman[1])) return { prefix: roman[1], style: 'r', number: value };
