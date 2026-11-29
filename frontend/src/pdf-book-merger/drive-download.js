@@ -143,16 +143,18 @@ async function readInto(info, bytes, state, onProgress) {
  * @param {{onProgress?: (received:number, total:number) => void,
  *          onWait?: (ms:number, reason:string) => void,
  *          reserve?: (size:number) => Promise<void>,
- *          delay?: (attempt:number, rateLimited:boolean) => number}} [options]
+ *          delay?: (attempt:number, rateLimited:boolean) => number,
+ *          toolApi?: string}} [options]
  *   onWait は、読み直す前に待ち始めるときに呼ぶ（画面と記録に出すため）。
  *   reserve は、大きさが分かったら、中身を入れる場所を作る前に待つ（並べて読む
  *   大きさの枠。download-pool.js）。
  *   delay は、attempt 回目の読み直しの前に待つミリ秒（既定は 1, 2, 4, 8 秒。
- *   流量を絞られたときは 5, 10, 20, 40 秒）
+ *   流量を絞られたときは 5, 10, 20, 40 秒）。toolApi は、トークンを受け取るツールの API の
+ *   接頭辞（既定は PDF 結合ツール。PDF 分割ツールも同じ形の /files を持つ）
  * @returns {Promise<Uint8Array>}
  */
-export async function downloadDriveFile(file, { onProgress, onWait, reserve, delay = defaultDelay } = {}) {
-  const path = `${TOOL_API}/files/${encodeURIComponent(file.id)}`;
+export async function downloadDriveFile(file, { onProgress, onWait, reserve, delay = defaultDelay, toolApi = TOOL_API } = {}) {
+  const path = `${toolApi}/files/${encodeURIComponent(file.id)}`;
   try {
     let info = await apiGet(path);
     // 中身を入れる場所を作る前に、同時に読む大きさの枠を待つ（download-pool.js）。

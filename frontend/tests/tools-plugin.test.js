@@ -291,6 +291,7 @@ describe('トップページのツール一覧', () => {
     expect(tools.filter((tool) => tool.externalUsers).map((tool) => tool.id)).toEqual([
       'wall-quantity-calculator',
       'pdf-book-merger',
+      'pdf-book-splitter',
     ]);
   });
 
