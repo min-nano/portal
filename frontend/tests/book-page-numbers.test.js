@@ -96,6 +96,20 @@ describe('normalizeDigits / groupLines', () => {
 
     expect(line.text).toBe('第3章 運動の法則 57');
   });
+
+  it('行の中で大きく離れたかたまりは、segments に分けても持つ', () => {
+    const [line] = groupLines([
+      { text: '第3章', x0: 0.1, x1: 0.15, y: 0.05, h: 0.012 },
+      { text: '運動の法則', x0: 0.16, x1: 0.4, y: 0.05, h: 0.012 },
+      { text: '5', x0: 0.85, x1: 0.86, y: 0.05, h: 0.012 },
+      { text: '7', x0: 0.86, x1: 0.87, y: 0.05, h: 0.012 },
+    ]);
+
+    expect(line.segments).toEqual([
+      { text: '第3章 運動の法則', x0: 0.1, x1: 0.4, y: 0.05, h: 0.012 },
+      { text: '57', x0: 0.85, x1: 0.87, y: 0.05, h: 0.012 },
+    ]);
+  });
 });
 
 describe('readMargin', () => {
@@ -177,6 +191,73 @@ describe('pageNumberCandidates', () => {
     expect(trailing.map(labelOf)).toEqual([57]);
     expect(trailing[0].score).toBeLessThan(3);
     expect(leading.map(labelOf)).toEqual([58]);
+  });
+
+  it('頁番号と同じ高さに、離れて見えない文字（貼り込んだ PDF のトンボの外の文字）があっても、強い候補', () => {
+    // 「新耐震基準の木造住宅の耐震性能検証法」の 32・33 頁の下の余白（pdf.js の getTextContent そのまま）。
+    // 貼り込んだリーフレットの PDF の、切り抜かれて見えない文字が頁番号と同じ高さにあり、33 頁には
+    // リーフレットの中の頁番号（2）もある。
+    const viewport = { width: 595.276, height: 841.89, transform: [1, 0, 0, -1, 0, 841.89] };
+    const slug = (str, x, width) => ({ str, transform: [5.34, 0, 0, 5.34, x, 25.33], width });
+    const page = (number, dx, extra = []) =>
+      readMargin(
+        textItems(
+          {
+            items: [
+              { str: String(number), transform: [10.5, 0, 0, 10.5, 292.38, 25.76], width: 10.53 },
+              ...extra,
+              slug('木造住宅の耐震性能チェック_01-08.indd', 44.47 + dx, 101.7),
+              slug(String(number - 31), 150.6 + dx, 3.57),
+              slug('2017/06/16', 517.3 + dx, 34.3),
+              slug('11:14', 556.0 + dx, 15.9),
+            ],
+          },
+          viewport
+        ),
+        'text'
+      ).candidates;
+
+    const first = page(32, 0);
+    const second = page(33, -2.83, [{ str: '2', transform: [9.79, 0, 0, 9.79, 53.35, 71.7], width: 5.39 }]);
+
+    // 見えない文字の「…indd 1」の 1 は拾わない（リーフレットの頁の並びになる）。
+    expect(first.map(labelOf)).toEqual([32]);
+    expect(first[0].score).toBeGreaterThan(3.5);
+    // リーフレットの中の頁番号よりも強い。
+    expect(second.map(labelOf)).toEqual([33, 2]);
+    expect(second[0].score).toBeGreaterThan(second[1].score);
+  });
+
+  it('離れたかたまりからは、番号だけのものを拾う（長い行・柱の末尾の番号は、これまでどおり）', () => {
+    const at = (text, x0, x1, y = 0.95) => ({ text, x0, x1, y, h: 0.012 });
+    // 長い行（本文）の、離れた欄の番号は拾わない。
+    expect(pageNumberCandidates([at('あ'.repeat(81), 0.05, 0.7), at('12', 0.85, 0.87)])).toEqual([]);
+    // かたまりの末尾の番号（柱の末尾の番号の形）は拾わない（行の末尾ではないので、行からも拾わない）。
+    expect(pageNumberCandidates([at('第3章 運動の法則 57', 0.1, 0.5, 0.04), at('改訂版', 0.8, 0.9, 0.04)])).toEqual([]);
+    // ローマ数字・I だけのかたまり（見出しの飾り）は拾わない。
+    expect(pageNumberCandidates([at('PART', 0.1, 0.2), at('II', 0.49, 0.51)])).toEqual([]);
+  });
+
+  it('重なった断片の内側では、かたまりを分けない', () => {
+    // 広い断片の下に、細い断片が 2 つ重なっている（右端だけを見ると、間が開いて見える）。
+    const [line] = groupLines([
+      { text: '総論の概要', x0: 0.1, x1: 0.8, y: 0.95, h: 0.012 },
+      { text: 'X', x0: 0.2, x1: 0.25, y: 0.95, h: 0.012 },
+      { text: '12', x0: 0.4, x1: 0.42, y: 0.95, h: 0.012 },
+    ]);
+    expect(line.segments).toHaveLength(1);
+  });
+
+  it('表の欄のような、本文の離れたかたまりの番号は、行番号の列にしない', () => {
+    const at = (text, x0, x1, y) => ({ text, x0, x1, y, h: 0.012 });
+    const candidates = pageNumberCandidates([
+      at('木材', 0.1, 0.2, 0.9), // 表の行の、真ん中の欄の 20（右端が頁番号と揃う）
+      at('20', 0.48, 0.52, 0.9),
+      at('本', 0.8, 0.82, 0.9),
+      at('25', 0.48, 0.52, 0.96), // 頁番号
+    ]);
+    // 頁番号は残る（表の欄の 20 は、すぐ下に 5 大きい 25 があるので行番号とみなされる）。
+    expect(candidates.map(labelOf)).toEqual([25]);
   });
 
   it('本文の中の数字・章番号・年号は拾わない', () => {
