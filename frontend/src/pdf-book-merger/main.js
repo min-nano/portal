@@ -1412,11 +1412,13 @@ function renderSize() {
   const limit = parseLimit($('sizeLimit').value);
   const bytes = merged ? merged.size : order.reduce((sum, entry) => sum + pageOf(entry).bytes, 0);
   const { ratio, over, percent, parts } = compareToLimit(bytes, limit);
-  const pending = !merged && files.some((file) => file.status !== 'ready' && file.status !== 'error');
+  const pending = files.some((file) => file.status !== 'ready' && file.status !== 'error');
+  // 結合したあとに足したファイルは、読み終えるまで結合した PDF を捨てないので、含まないと断る。
+  const note = merged ? '。読み込み中のファイルは含みません' : '。調べ終えたファイルの分です';
   $('sizeText').textContent =
     `${merged ? '結合した PDF の大きさ' : '結合後の大きさ（見積もり）'}: 約 ${megabytes(bytes)}` +
     `（上限の目安 ${limit} MB の ${percent}%）` +
-    (pending ? '。調べ終えたファイルの分です' : '');
+    (pending ? note : '');
   $('sizeWarn').hidden = !over;
   $('sizeWarn').textContent = over ? `上限の目安を超えています。目安に収めるには、${parts} ファイルほどに分ける必要があります。` : '';
   const bar = $('sizeBar');
@@ -2557,6 +2559,13 @@ function wireUp() {
   $('sizeLimit').addEventListener('input', () => {
     // 覚えるのは、目安として読める値だけ（打ち直している途中の空欄などは覚えない）。
     if (Number($('sizeLimit').value) > 0) saveLimit($('sizeLimit').value);
+    renderSize();
+  });
+  // 正の数でない目安は既定で比べるので、打ち終えたら欄も既定に戻す（欄と棒を食い違わせない）。
+  $('sizeLimit').addEventListener('change', () => {
+    if (Number($('sizeLimit').value) > 0) return;
+    $('sizeLimit').value = String(DEFAULT_LIMIT_MB);
+    saveLimit($('sizeLimit').value);
     renderSize();
   });
   $('mergeBtn').addEventListener('click', mergeAndVerify);

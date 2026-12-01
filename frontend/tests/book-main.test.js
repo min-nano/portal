@@ -2287,6 +2287,14 @@ describe('結合したときの大きさ', () => {
     $('sizeLimit').dispatchEvent(new Event('input'));
     expect($('sizeText').textContent).toContain('上限の目安 40 MB');
     expect(localStorage.getItem('pdf-book-merger:size-limit-mb')).toBe('0.0001');
+    // 打ち終えたら、欄も既定に戻して覚える。
+    $('sizeLimit').dispatchEvent(new Event('change'));
+    expect($('sizeLimit').value).toBe('40');
+    expect(localStorage.getItem('pdf-book-merger:size-limit-mb')).toBe('40');
+    // 正の数なら、そのまま。
+    $('sizeLimit').value = '30';
+    $('sizeLimit').dispatchEvent(new Event('change'));
+    expect($('sizeLimit').value).toBe('30');
 
     localStorage.setItem('pdf-book-merger:size-limit-mb', '25');
     await reopen();
@@ -2315,6 +2323,26 @@ describe('結合したときの大きさ', () => {
     release();
     await settled(2);
     expect($('sizeText').textContent).not.toContain('調べ終えたファイルの分');
+  });
+
+  it('結合したあとに読み込み中のファイルがあれば、結合した PDF の大きさに含まないと書く', async () => {
+    drop([file('猫_奇数.pdf', pdf(ODD))]);
+    await settled(1);
+    $('mergeBtn').click();
+    await vi.waitFor(() => expect($('downloadBtn').disabled).toBe(false));
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    const render = mocks.renderPageImage.getMockImplementation();
+    mocks.renderPageImage.mockImplementation(async (doc, index, ...rest) => {
+      if (doc.spec.pages[index].id === 'e8') await gate;
+      return render(doc, index, ...rest);
+    });
+    drop([file('猫_偶数.pdf', pdf(EVEN))]);
+    await vi.waitFor(() => expect($('sizeText').textContent).toContain('。読み込み中のファイルは含みません'));
+    expect($('sizeText').textContent).toMatch(/^結合した PDF の大きさ/);
+    release();
+    await settled(2);
+    expect($('sizeText').textContent).not.toContain('含みません');
   });
 
   it('この端末に覚えておけなくても使える', async () => {
