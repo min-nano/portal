@@ -89,6 +89,25 @@
       <input type="text" id="outputName" placeholder="書名.pdf">
     </div>
   </div>
+  <!-- 結合したときの大きさ（結合する前は見積もり）と、上限の目安に対する割合。Google ドライブは
+       およそ 50 MB を超える PDF の中身を検索の対象にしないので、目安の既定は 40 MB。
+       見積もりは、元のファイルの中の結合に写さないもの（古い版の残りなど）も数えるので、多めに出ることがある。 -->
+  <div id="sizeBox" class="bm-size" hidden>
+    <div class="field">
+      <label for="sizeLimit">上限の目安</label>
+      <div class="field-row">
+        <input type="number" id="sizeLimit" min="0" step="any" inputmode="decimal">
+        <span class="unit">MB</span>
+      </div>
+    </div>
+    <p id="sizeText" class="bm-size-text"></p>
+    <div id="sizeBar" class="bm-size-bar" role="meter" aria-label="上限の目安に対する大きさ" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <span id="sizeFill" class="bm-size-fill"></span>
+      <span id="sizeMark" class="bm-size-mark" hidden></span>
+    </div>
+    <p id="sizeWarn" class="bm-size-warn" hidden></p>
+    <p class="hint">結合する前の大きさは見積もりです。元のファイルの中の、結合で写さないもの（追記で保存した古い版の残りなど）も数えるので、多めに出ることがあります。</p>
+  </div>
   <div class="bm-actions">
     <button type="button" id="mergeBtn">結合して検証する</button>
   </div>

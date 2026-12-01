@@ -507,6 +507,53 @@ input.bm-page-number {
   /* 文字は共通の 1rem のまま（iPhone・iPad の Safari が、16px 未満の欄に入ると画面を拡大するため）。 */
 }
 
+/* --- 結合したときの大きさ ---------------------------------------------------- */
+
+.bm-size {
+  margin: 0 0 var(--s-3);
+}
+
+.bm-size-text {
+  margin: var(--s-2) 0 var(--s-1);
+}
+
+/* 上限の目安に対する大きさの棒。超えたら、棒の全体を大きさにして、上限の目安の位置に印を付ける。 */
+.bm-size-bar {
+  position: relative;
+  height: 0.5rem;
+  max-width: 24rem;
+  border-radius: var(--r-pill);
+  background: var(--border);
+  overflow: hidden;
+}
+
+.bm-size-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--brand-600);
+}
+
+.bm-size-bar.over .bm-size-fill {
+  background: var(--warn-500);
+}
+
+.bm-size-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+}
+
+.bm-size-warn {
+  margin: var(--s-1) 0 0;
+  color: var(--warn-700);
+  font-size: var(--fs-sm);
+}
+
 /* --- 検証の結果 ---------------------------------------------------------- */
 
 .bm-verify {
