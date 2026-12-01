@@ -513,10 +513,6 @@ input.bm-page-number {
   margin: 0 0 var(--s-3);
 }
 
-.bm-size-limit > input {
-  width: 6rem;
-}
-
 .bm-size-text {
   margin: var(--s-2) 0 var(--s-1);
 }
