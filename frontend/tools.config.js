@@ -14,6 +14,7 @@ import structuralCertFormatter from './src/structural-cert-formatter/tool.js';
 import timberPanelShearCalculator from './src/timber-panel-shear-calculator/tool.js';
 import wallQuantityCalculator from './src/wall-quantity-calculator/tool.js';
 import pdfBookMerger from './src/pdf-book-merger/tool.js';
+import pdfBookSplitter from './src/pdf-book-splitter/tool.js';
 
 export default [
   excelReportFormatter,
@@ -21,4 +22,5 @@ export default [
   timberPanelShearCalculator,
   wallQuantityCalculator,
   pdfBookMerger,
+  pdfBookSplitter,
 ];

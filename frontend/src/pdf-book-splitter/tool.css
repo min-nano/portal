@@ -1,0 +1,543 @@
+/* PDF 分割ツールにしか出てこない形。骨組み（styles/layout.css）と部品（styles/components.css）で
+   足りるものはここには書かない。色・余白・字送りは必ず styles/tokens.css の変数を使う。
+   PDF 結合ツールと同じ形のもの（進み具合の棒・処理の記録・検証の結果・拡大表示）は、
+   そこから写して頭を bs- にした（ツールの見本ページで、結合ツールの形と混ざらないように）。 */
+
+/* 手順の節。中身は縦に積む（入力欄の桝目にはしない）。 */
+.bs-step::part(body) {
+  display: block;
+}
+
+.bs-step > :not([slot]) + :not([slot]) {
+  margin-top: var(--s-3);
+}
+
+/* ファイルをドラッグしている間は、落とせる場所だと分かるようにする。 */
+#sourceSection.dragging {
+  border-style: dashed;
+  border-color: var(--brand-400);
+  background: var(--surface-hover);
+}
+
+.bs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.bs-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.bs-progress span {
+  /* 見出しは短いので折り返さず、バーの方を縮める。 */
+  flex: none;
+  white-space: nowrap;
+}
+
+/* バー。調べ終えたところはベタ塗り、中身が届いたところは動くストライプで描き分ける
+   （ブラウザの「分からない表示」はバー全体を往復して、済んだところと重なるため使わない）。 */
+.bs-bar {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 4rem;
+  max-width: 16rem;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--border);
+}
+
+.bs-bar-done,
+.bs-bar-loaded {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.bs-bar-done {
+  background: var(--brand-600);
+}
+
+.bs-bar-loaded {
+  /* 細くても（ファイルが数百あると 1 つ分は 1px に満たない）動いているのが見える幅は取る。
+     幅は、いまの仕事の始まり（ベタ塗りの右端から見た位置を --bs-bar-from に入れる。0 以下）
+     から測る。ベタ塗りの右端から測ると、ベタ塗りが進むにつれて右端が仕事の終わりを越えて
+     伸び、仕事を終えて消えるときに戻って見える。仕事の始まりから測れば、1 つの仕事の間は
+     右端が動かず、次の仕事では先へ進む。 */
+  min-width: calc(var(--bs-bar-from, 0px) + 0.75rem); /* 負になれば 0 として扱われる */
+  /* ベタ塗りと同じ色を薄めて使う（明るい・暗いどちらの配色でも同じ見え方にする）。 */
+  --bs-bar-stripe: color-mix(in srgb, var(--brand-600) 60%, transparent);
+  background: linear-gradient(
+    45deg,
+    var(--bs-bar-stripe) 25%,
+    transparent 25% 50%,
+    var(--bs-bar-stripe) 50% 75%,
+    transparent 75%
+  );
+  background-size: 0.75rem 0.75rem;
+  animation: bs-bar-loaded 0.8s linear infinite;
+}
+
+@keyframes bs-bar-loaded {
+  to {
+    background-position: 0.75rem 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bs-bar-loaded {
+    animation: none;
+  }
+}
+
+/* ログ。畳んだ見出しは控えめにし、開いたら等幅で読めるようにする。 */
+.bs-log summary {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.bs-log pre {
+  max-height: 16rem;
+  overflow: auto;
+  margin: var(--s-2) 0;
+  padding: var(--s-2) var(--s-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--n-100);
+  border-radius: var(--r-sm);
+}
+
+/* --- ファイルの一覧 ------------------------------------------------------ */
+
+
+.bs-inline {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  /* 狭い画面では、項目名（「配置」など）を 1 字ずつ折り返さず、選択肢の側を縮める。 */
+  word-break: keep-all;
+}
+
+.bs-inline select,
+.bs-inline input {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bs-inline input {
+  max-width: 6em;
+}
+
+/* 一覧の並び順と配置の一括設定。一覧のすぐ上に、一覧と間を空けて並べる（狭ければ折り返す）。 */
+.bs-list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-4);
+  margin-bottom: var(--s-2);
+}
+
+/* 欄が 1 つも出ていないときは、高さ 0 でも節の中の間（.bs-step の margin-top）が付き、
+   下に余白が重なるので、箱ごと消す。 */
+.bs-list-tools:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+/* 頁の縮小画像（押すと拡大して見る）。 */
+button.bs-thumb {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  background: var(--n-100);
+  border: 1px solid var(--divider);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+button.bs-thumb:hover {
+  background: var(--n-100);
+  border-color: var(--brand-300);
+}
+
+.bs-thumb img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* 見出しの行: 番号・「修正」（番号を直す）・状態。「修正」を押すと、番号がその場で入力欄に替わる。 */
+
+.bs-verify {
+  padding: var(--s-3) var(--s-4);
+  font-size: var(--fs-sm);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--brand-400);
+  border-right: 3px solid var(--brand-400);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.bs-verify.ok {
+  color: var(--ok-700);
+  background: var(--ok-50);
+  border-color: var(--ok-100);
+  border-left-color: var(--ok-500);
+  border-right-color: var(--ok-500);
+}
+
+.bs-verify.ng {
+  color: var(--ng-700);
+  background: var(--ng-50);
+  border-color: var(--ng-100);
+  border-left-color: var(--ng-500);
+  border-right-color: var(--ng-500);
+}
+
+.bs-verify p {
+  margin: 0;
+  max-width: none;
+}
+
+.bs-verify p + p {
+  margin-top: var(--s-1);
+}
+
+.bs-mismatches {
+  margin: var(--s-2) 0 0;
+  padding-left: var(--s-5);
+}
+
+/* --- 拡大表示 ------------------------------------------------------------ */
+
+.bs-preview {
+  width: min(96vw, 60rem);
+  max-width: none;
+}
+
+.bs-preview-image {
+  max-height: 72vh;
+  overflow: auto;
+  background: var(--n-100);
+  border-radius: var(--r-sm);
+}
+
+.bs-preview-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+
+/* --- 分ける ------------------------------------------------------------- */
+
+.bs-plan {
+  list-style: none;
+  margin: var(--s-2) 0 var(--s-4);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.bs-plan:empty {
+  display: none;
+}
+
+/* 分けたファイル。左に太い縁を付け、ファイルの始まりと分かるようにする。 */
+.bs-plan > .bs-part {
+  padding: var(--s-2) var(--s-3);
+  font-size: var(--fs-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--brand-500);
+  border-radius: var(--r-md);
+}
+
+.bs-plan > .bs-part.warn {
+  border-left-color: var(--warn-500);
+}
+
+.bs-part-name {
+  font-weight: 700;
+}
+
+/* 分けたファイルの行は、全体がボタン。押すと始まりと終わりを動かす欄を開く。 */
+button.bs-part-select {
+  display: flow-root;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+}
+
+button.bs-part-select > .bs-part-thumb {
+  float: left;
+  margin: 0 var(--s-2) var(--s-1) 0;
+}
+
+button.bs-part-select > * + * {
+  margin-left: var(--s-2);
+}
+
+button.bs-part-select > .bs-part-bar {
+  margin-left: 0;
+}
+
+.bs-plan > .bs-part.selected {
+  background: var(--brand-50);
+  border-color: var(--brand-500);
+}
+
+/* 選んだファイルの始まり（上）と終わり（下）を動かす欄。前・次のファイルとの間に置く。 */
+.bs-part-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin-left: var(--s-4);
+  padding: var(--s-3);
+  font-size: var(--fs-xs);
+  background: var(--surface);
+  border: 1px solid var(--brand-300);
+}
+
+.bs-part-editor.before {
+  margin-bottom: calc(-1 * var(--s-2));
+  border-bottom: 0;
+  border-radius: var(--r-md) var(--r-md) 0 0;
+}
+
+.bs-part-editor.after {
+  margin-top: calc(-1 * var(--s-2));
+  border-top: 0;
+  border-radius: 0 0 var(--r-md) var(--r-md);
+}
+
+/* 選んだファイルを 2 つに分けるボタン。 */
+.bs-part-tools {
+  margin-left: var(--s-4);
+}
+
+.bs-part-tools button {
+  min-height: 32px;
+  font-size: var(--fs-2xs);
+}
+
+.bs-edge {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.bs-edge-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-2);
+}
+
+.bs-edge-reason {
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+/* 境目を動かせる範囲の頁を左右に並べた帯。横に送って見る。上の段に今の境目（✂）、
+   下の段に区切りの候補（▲）を置き、頁と頁の間は線だけにする。位置は頁の幅の何倍か。 */
+.bs-edge-strip {
+  --edge-page: min(7rem, 24vw);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.bs-edge-inner {
+  position: relative;
+  display: inline-block;
+  /* 上の段の ✂ のフォーカスの枠が、帯の上の縁で切れないように余白を取る。 */
+  padding: 2.25rem 0 1.75rem;
+  vertical-align: top;
+}
+
+.bs-edge-rail,
+.bs-edge-hints {
+  position: absolute;
+  right: 0;
+  left: 0;
+}
+
+/* 上の段。押すと、いちばん近い頁と頁の間へ境目を動かす。 */
+.bs-edge-rail {
+  top: 0.25rem;
+  height: 1.75rem;
+  cursor: pointer;
+  background: linear-gradient(var(--brand-100), var(--brand-100)) center / 100% 2px no-repeat;
+}
+
+.bs-edge-hints {
+  bottom: 0;
+  height: 1.5rem;
+}
+
+.bs-edge-pages {
+  display: flex;
+}
+
+.bs-edge-page {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+  /* 頁の幅をそろえる（✂ と押した位置を、頁の幅の何倍かで決めるので）。 */
+  width: var(--edge-page);
+  min-width: var(--edge-page);
+  max-width: var(--edge-page);
+  overflow: hidden;
+  padding: 0 4px;
+  color: var(--text-muted);
+  text-align: center;
+  border-left: 1px solid var(--n-200);
+}
+
+/* 今の境目は、その後ろの頁の左の縁を太い線にする。 */
+.bs-edge-page.cut {
+  border-left: 3px solid var(--brand-500);
+}
+
+/* 今の境目（✂）。指で左右にドラッグできるように、帯の横送りにさせない。 */
+button.bs-cut-marker {
+  position: absolute;
+  top: 0;
+  min-width: 2rem;
+  min-height: 1.75rem;
+  padding: 0 var(--s-1);
+  color: var(--n-0);
+  font-weight: 700;
+  background: var(--brand-500);
+  border: 0;
+  border-radius: var(--r-sm);
+  transform: translateX(-50%);
+  touch-action: none;
+  cursor: grab;
+}
+
+/* 区切りの候補（▲）。押すと、そこへ境目を動かす。 */
+.bs-hint.on {
+  color: var(--n-0);
+  background: var(--brand-300);
+  border-style: solid;
+}
+
+.bs-hint {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  bottom: 0;
+  min-width: 1.75rem;
+  min-height: 1.5rem;
+  padding: 0;
+  color: var(--brand-500);
+  font-size: var(--fs-2xs);
+  background: var(--surface);
+  border: 1px dashed var(--brand-300);
+  transform: translateX(-50%);
+}
+
+/* 節などの見出し（読み違いもしやすい）の ▲ は薄くする。 */
+.bs-hint.weak {
+  opacity: 0.55;
+}
+
+.bs-edge-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
+.bs-edge-tools button {
+  min-height: 32px;
+  font-size: var(--fs-2xs);
+}
+
+/* 分けたファイルの一覧（頁の範囲と大きさ）と、ファイルごとのダウンロード。 */
+.bs-parts {
+  margin: 0;
+  padding-left: var(--s-5);
+  font-size: var(--fs-sm);
+}
+
+.bs-parts:empty {
+  display: none;
+}
+
+.bs-part {
+  padding: var(--s-1) 0;
+  word-break: break-all;
+}
+
+.bs-part > * + * {
+  margin-left: var(--s-2);
+}
+
+.bs-part.warn {
+  color: var(--warn-700);
+}
+
+/* 分けたファイルの最初の頁の縮小画像と、上限に対する大きさの棒。 */
+.bs-part-thumb {
+  display: block;
+  width: 2.5rem;
+  border: 1px solid var(--divider);
+  border-radius: var(--r-sm);
+}
+
+.bs-part {
+  display: flow-root;
+}
+
+.bs-part-bar {
+  display: block;
+  height: 6px;
+  margin: var(--s-1) 0 0;
+  background: var(--n-100);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.bs-part-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--brand-400);
+}
+
+.bs-part.warn .bs-part-bar > span {
+  background: var(--warn-500);
+}
+
+/* 拡大表示の中で、その頁から分けるかどうかを切り替える。 */
+.bs-preview-split {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  margin-bottom: var(--s-2);
+  font-size: var(--fs-sm);
+}
+
+

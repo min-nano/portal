@@ -1,0 +1,94 @@
+<!-- 説明は長いので、見出しの「?」に畳む（押すか、マウスを載せると開く）。
+     説明の文は、途中で改行すると空白が入って見えるので 1 行に書く。 -->
+<div class="page-head">
+  <h2 class="help-host">
+    PDF の分割
+    <span class="help">
+      <button type="button" class="help-btn" aria-label="このツールの説明" aria-expanded="false" aria-controls="helpIntro">?</button>
+      <span class="help-body" id="helpIntro">
+        大きな PDF を、しおり（目次）・部や章の見出し・柱などの区切りで、いくつかのファイルに分けます。大きすぎる PDF は、スマートフォンで開くのが重くなったり、Google ドライブで中身が検索の対象に入らなかったりします（およそ 50 MB 超）。1 ファイルの上限（既定 40 MB）に収まるように、確からしい区切りから順に分ける位置を提案するので、前後の頁を見ながら直してから、分けたファイルを 1 つずつか ZIP にまとめて保存します。分けたファイルにも、元の PDF の頁ラベル（頁番号）が付きます。読み取りも分割もすべてこの端末の中で行います<span data-staff-only>（Drive のファイルも、この端末が Drive から直接読みます）</span>。サーチャブル PDF の文字情報はそのまま残ります。
+      </span>
+    </span>
+  </h2>
+</div>
+
+<portal-section class="card bs-step" id="sourceSection" label="1. 分ける PDF">
+  <h3 slot="title">1. 分ける PDF</h3>
+  <div class="bs-actions">
+    <!-- Drive は社内アカウント専用（社内ユーザーと確かめてから見せる。src/account.js）。 -->
+    <button type="button" id="driveBtn" data-staff-only>Drive から選ぶ</button>
+    <button type="button" id="localBtn" class="secondary">ファイルを選ぶ</button>
+    <input type="file" id="localInput" accept="application/pdf,.pdf" hidden>
+  </div>
+  <p class="hint">手元のファイルは、この枠へドラッグ＆ドロップしても選べます。</p>
+  <div id="progress" class="bs-progress" hidden>
+    <div id="progressBar" class="bs-bar" role="progressbar" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0">
+      <div id="progressDone" class="bs-bar-done"></div>
+    </div>
+    <span id="progressText"></span>
+  </div>
+  <p id="sourceInfo" hidden></p>
+  <!-- 細かい経過と結果（大きさ・かかった時間・分ける位置の手掛かりなど）。ふだんは畳んでおき、
+       うまく動かないときに開いてコピーしてもらう。 -->
+  <details id="logBox" class="bs-log" hidden>
+    <summary>ログを表示する</summary>
+    <pre id="logText"></pre>
+    <button type="button" id="logCopyBtn" class="secondary">ログをコピー</button>
+  </details>
+</portal-section>
+
+<portal-section class="card bs-step" id="planSection" hidden>
+  <h3 slot="title" class="help-host">
+    2. 分け方
+    <span class="help">
+      <button type="button" class="help-btn" aria-label="分け方" aria-expanded="false" aria-controls="helpSplit">?</button>
+      <span class="help-body" id="helpSplit">
+        1 ファイルの上限に収まれば分けません。上限を超えるときは、確からしい区切りから順に分けます（しおり（目次）、部・編の見出し、章の見出し、節などの見出しの順。まだ上限を超えるところだけを、次の区切りで分けます）。区切りが無ければ、大きさがほぼ同じになるように分けます。分けたファイルの名前には、区切りの名前（しおり・見出し）を添えます。一覧でファイルを選ぶと、その上と下に境目の帯が出て、前後の頁を見ながら境目を動かしたり（✂ を左右にドラッグするか、▲ の候補を押す）、前後のファイルとまとめたり、2 つに分けたりできます。
+      </span>
+    </span>
+  </h3>
+  <div class="bs-list-tools">
+    <label class="bs-inline">
+      1 ファイルの上限
+      <input type="text" id="limitMegabytes" inputmode="decimal" size="5" placeholder="なし" aria-label="1 ファイルの上限（MB）">
+      MB
+    </label>
+    <label class="bs-inline">
+      <input type="text" id="limitPages" inputmode="numeric" size="5" placeholder="なし" aria-label="1 ファイルの上限（頁）">
+      頁
+    </label>
+    <button type="button" id="autoBtn" class="secondary" hidden>自動の提案に戻す</button>
+  </div>
+  <p id="planNote" class="hint"></p>
+  <ol id="plan" class="bs-plan"></ol>
+  <p class="hint" id="trainingBox">
+    <button type="button" id="trainingBtn" class="secondary">分け方を学ぶためのデータを保存</button>
+    分け方を直したら、頁ごとの特徴（見出し・柱・字の大きさなど）と分けた位置を JSON で保存できます。区切りの判定を改良するのに使います（頁の文字を含みます。この端末に保存するだけで、どこにも送りません）。
+  </p>
+</portal-section>
+
+<portal-section class="card bs-step" id="outputSection" hidden>
+  <h3 slot="title">3. 分割と保存</h3>
+  <div class="field">
+    <label for="outputName">ファイル名（分けたファイルには、番号と区切りの名前を添えます）</label>
+    <div class="field-row">
+      <input type="text" id="outputName" placeholder="書名.pdf">
+    </div>
+  </div>
+  <div class="bs-actions">
+    <button type="button" id="splitBtn">分けて検証する</button>
+  </div>
+  <div id="verifyResult" class="bs-verify" hidden></div>
+  <div class="bs-actions">
+    <button type="button" id="zipBtn" disabled>ZIP にまとめてダウンロード</button>
+  </div>
+  <ol id="partDownloads" class="bs-parts" hidden></ol>
+  <p class="hint">
+    分けたファイルは、この端末に保存します。iPhone・iPad では共有シートが開くので、
+    「"ファイル" に保存」を選ぶか、Google ドライブのアプリを選んでアップロードしてください。
+    256 MB を超えるものは、共有シートでは渡せないので、ダウンロードの確認が出たら
+    「ダウンロード」を押してください（「ファイル」アプリの「ダウンロード」フォルダに保存されます）。
+  </p>
+</portal-section>
+
+<div id="message"></div>

@@ -80,6 +80,13 @@ describe('savePdf', () => {
     expect(clicked).toEqual([]);
   });
 
+  it('PDF でないもの（分けた PDF をまとめた ZIP）は、その種類で共有シートに渡す', async () => {
+    const share = vi.fn().mockResolvedValue(undefined);
+    const nav = { userAgent: IPHONE, share, canShare: () => true };
+    expect(await savePdf(bytes, '本.zip', nav, undefined, 'application/zip')).toBe('shared');
+    expect(share.mock.calls[0][0].files[0].type).toBe('application/zip');
+  });
+
   it('共有シートを閉じただけなら何もしない。開けなければダウンロードする', async () => {
     const abort = Object.assign(new Error('canceled'), { name: 'AbortError' });
     const nav = { userAgent: IPHONE, share: vi.fn().mockRejectedValue(abort), canShare: () => true };
