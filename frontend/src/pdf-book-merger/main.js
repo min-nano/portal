@@ -64,6 +64,7 @@ import {
   unsettledPages,
 } from './page-numbers.js';
 import { findScanImages } from './scan-images.js';
+import { compareToLimit, DEFAULT_LIMIT_MB, pageByteEstimates, parseLimit } from './size-estimate.js';
 import { pdfLibViews } from './pdf-lib-views.js';
 import {
   closePdf,
@@ -747,6 +748,9 @@ async function readFile(file) {
     // JPEG だけを描くのでソフトマスクの手間が掛からない）。調べられなかった
     // PDF（暗号化など）は数が無い（描くときは 0 として扱う）。
     for (const page of file.pages) page.softMasks = scans[page.index] ? 0 : softMasks[page.index];
+    // 頁ごとの大きさの見積もり（結合したときの大きさを、結合する前に出すため）。
+    const estimates = pageByteEstimates(file.bytes.length, scans, file.pages.length);
+    for (const page of file.pages) page.bytes = estimates[page.index];
 
     // 文字情報だけでは番号の決まらない頁（候補が無い・並びに合わない）は、
     // 画像の余白を OCR する（page-numbers.js の unsettledPages）。名前で表紙と分かる
@@ -1372,6 +1376,60 @@ function discardMerged() {
   merged = null;
   $('downloadBtn').disabled = true;
   $('verifyResult').hidden = true;
+  renderSize();
+}
+
+// --- 描く：結合したときの大きさ ----------------------------------------------
+
+/** 上限の目安を覚えておく名前（この端末の中だけ。次に開いたときも同じ目安にする）。 */
+const LIMIT_KEY = 'pdf-book-merger:size-limit-mb';
+
+function savedLimit() {
+  try {
+    return localStorage.getItem(LIMIT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveLimit(value) {
+  try {
+    localStorage.setItem(LIMIT_KEY, value);
+  } catch {
+    // 覚えておけなくても、いまの画面では使える。
+  }
+}
+
+/**
+ * 結合したときの大きさ（結合する前は見積もり、結合したあとは結合した PDF の大きさ）と、上限の目安に
+ * 対する割合の棒を出す。見積もりは、並べた頁の大きさの見積もりの和（size-estimate.js）。
+ */
+function renderSize() {
+  const box = $('sizeBox');
+  const order = view.order;
+  box.hidden = order.length === 0;
+  if (!order.length) return;
+  const limit = parseLimit($('sizeLimit').value);
+  const bytes = merged ? merged.size : order.reduce((sum, entry) => sum + pageOf(entry).bytes, 0);
+  const { ratio, over, percent, parts } = compareToLimit(bytes, limit);
+  const pending = files.some((file) => file.status !== 'ready' && file.status !== 'error');
+  // 結合したあとに足したファイルは、読み終えるまで結合した PDF を捨てないので、含まないと断る。
+  const note = merged ? '。読み込み中のファイルは含みません' : '。調べ終えたファイルの分です';
+  $('sizeText').textContent =
+    `${merged ? '結合した PDF の大きさ' : '結合後の大きさ（見積もり）'}: 約 ${megabytes(bytes)}` +
+    `（上限の目安 ${limit} MB の ${percent}%）` +
+    (pending ? note : '');
+  $('sizeWarn').hidden = !over;
+  $('sizeWarn').textContent = over ? `上限の目安を超えています。目安に収めるには、${parts} ファイルほどに分ける必要があります。` : '';
+  const bar = $('sizeBar');
+  bar.classList.toggle('over', over);
+  // 棒の値は 100 まで（超えた分は、読み上げの文で伝える）。
+  bar.setAttribute('aria-valuenow', String(Math.min(100, percent)));
+  bar.setAttribute('aria-valuetext', `上限の目安の ${percent}%`);
+  // 上限を超えたら、棒の全体を大きさにして、上限の目安の位置に印を付ける。
+  $('sizeFill').style.width = `${Math.min(100, ratio * 100)}%`;
+  $('sizeMark').hidden = !over;
+  $('sizeMark').style.left = `${over ? 100 / ratio : 100}%`;
 }
 
 // --- 描く：ファイルの一覧 ----------------------------------------------------
@@ -1489,6 +1547,8 @@ function showFileFields() {
   $('bulkRoleField').hidden = readyFiles().length < 2;
   $('checkSection').hidden = readyFiles().length === 0;
   $('outputSection').hidden = readyFiles().length === 0;
+  // 調べている途中のファイルがあるかどうかも、大きさの書き方に出す。
+  renderSize();
 }
 
 // ファイルは 1 つずつ折り畳める（<portal-section>）。束が何ファイルもあると
@@ -2257,6 +2317,7 @@ async function mergeAndVerify() {
       noLabels: ranges.length === 0,
       title: info.Title || '',
     };
+    renderSize();
     log(
       result.ok && labelsOk
         ? `検証しました（${result.pageCount.actual} 頁すべて一致）`
@@ -2493,6 +2554,19 @@ function wireUp() {
     discardMerged();
     // 入力した名前を覚えておく（このあと裏の処理で並べ直しても、捨て直さない）。
     orderKey = mergeKey();
+  });
+  $('sizeLimit').value = String(parseLimit(savedLimit() ?? String(DEFAULT_LIMIT_MB)));
+  $('sizeLimit').addEventListener('input', () => {
+    // 覚えるのは、目安として読める値だけ（打ち直している途中の空欄などは覚えない）。
+    if (Number($('sizeLimit').value) > 0) saveLimit($('sizeLimit').value);
+    renderSize();
+  });
+  // 正の数でない目安は既定で比べるので、打ち終えたら欄も既定に戻す（欄と棒を食い違わせない）。
+  $('sizeLimit').addEventListener('change', () => {
+    if (Number($('sizeLimit').value) > 0) return;
+    $('sizeLimit').value = String(DEFAULT_LIMIT_MB);
+    saveLimit($('sizeLimit').value);
+    renderSize();
   });
   $('mergeBtn').addEventListener('click', mergeAndVerify);
   $('downloadBtn').addEventListener('click', download);
