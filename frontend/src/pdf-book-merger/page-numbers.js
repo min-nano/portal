@@ -153,6 +153,12 @@ function splitLabel(text) {
   return text.split(DASHES).map((part) => Number(part.trim()));
 }
 
+/**
+ * 行の中で、別のかたまりとして読む字の間（頁の幅に対する割合）。柱と、その外側の角に置いた
+ * 頁番号のように、行の中で大きく離して置いたものは、それぞれ 1 行として頁番号を探す。
+ */
+const SEGMENT_GAP = 0.1;
+
 /** 行の先頭・末尾に付いた番号（柱に頁番号が並んでいる形）。 */
 const LEADING = /^(\d{1,4})[\s　]+\S/;
 const TRAILING = /\S[\s　]+(\d{1,4})$/;
@@ -171,6 +177,9 @@ export function normalizeDigits(text) {
  * 文字の基準線の高さ（上が 0）、h は文字の高さ。OCR の透明テキストは 1 文字
  * ずつの断片になっていることが多く、そのままでは「12」が「1」と「2」に
  * 分かれてしまうため、同じ高さに並んでいるものをつなげて読む。
+ *
+ * 行の中で大きく離れたかたまり（SEGMENT_GAP より開いたもの）は、segments に分けても持つ
+ * （頁番号の候補は、かたまりごとにも探す。candidatesOf）。
  */
 export function groupLines(items) {
   const sorted = items
@@ -198,6 +207,8 @@ export function groupLines(items) {
     let right = null;
     let last = null;
     const gap = Math.max(line.h, 0.004) * 0.6;
+    const segments = [];
+    let reach = null; // ここまでの断片の右端（重なった断片の内側で、かたまりを分けない）
     for (const part of parts) {
       if (last && String(part.text) === String(last.text)) {
         // 同じ文字を少しずらして重ね書きしたもの（太字に見せる刷り方。文字情報には 3 度入る）は
@@ -213,14 +224,22 @@ export function groupLines(items) {
       // 字の間が開いていれば区切る（柱の文字と頁番号をくっつけないため）。
       if (right !== null && part.x0 - right > gap) text += ' ';
       text += String(part.text);
+      // 大きく離れていれば、別のかたまりにする。
+      if (reach === null || part.x0 - reach > SEGMENT_GAP) segments.push({ text: '', x0: part.x0, x1: part.x1 });
+      const segment = segments.at(-1);
+      segment.text += (segment.text && part.x0 - right > gap ? ' ' : '') + String(part.text);
+      segment.x1 = Math.max(segment.x1, part.x1);
       right = part.x1;
+      reach = Math.max(reach ?? right, right);
     }
+    const tidy = (value) => normalizeDigits(value).replace(/\s+/g, ' ').trim();
     return {
-      text: normalizeDigits(text).replace(/\s+/g, ' ').trim(),
+      text: tidy(text),
       x0: Math.min(...parts.map((part) => part.x0)),
       x1: Math.max(...parts.map((part) => part.x1)),
       y: line.y,
       h: line.h,
+      segments: segments.map((segment) => ({ ...segment, text: tidy(segment.text), y: line.y, h: line.h })),
     };
   });
 }
@@ -321,9 +340,20 @@ export function readMargin(items, source = 'text') {
 }
 
 function candidatesOf(groupedLines, source) {
-  const lines = groupedLines.map((line) => ({ line, numbers: numbersInLine(line) }));
-  // 行番号の列は頁全体から見る（帯の中だけでは、続きの行番号が見えない）。
-  const fives = lines
+  const whole = groupedLines.map((line) => ({ line, numbers: numbersInLine(line) }));
+  // 行の中の大きく離れたかたまりからは、数字の番号だけのもの（柱の先頭・末尾の番号でないもの。
+  // ローマ数字や I・l だけのものは、見出しの「PART  II」のような飾りのことが多いので除く）も拾う。
+  // 貼り込んだ PDF の、見えない（切り抜かれた）トンボの外の文字（「…indd 1」「2017/06/16 11:14」）が
+  // 頁番号と同じ高さにあると、行では「…indd 1 32 2017/06/16 11:14」になり、番号だけの行として
+  // 読めない。長い行（本文）のかたまりは読まない。
+  const segments = groupedLines
+    .filter((line) => line.segments.length > 1 && line.text.length <= 80)
+    .flatMap((line) => line.segments)
+    .map((line) => ({ line, numbers: STANDALONE.test(line.text) ? numbersInLine(line) : [] }));
+  const lines = [...whole, ...segments];
+  // 行番号の列は頁全体から見る（帯の中だけでは、続きの行番号が見えない）。表の欄のような本文の
+  // かたまりは、行番号の列にしない。
+  const fives = whole
     .flatMap(({ numbers }) => numbers)
     .filter((number) => !number.roman && number.path.length === 1 && number.path[0] % 5 === 0);
   const found = new Map();
