@@ -11,7 +11,7 @@
  * ここにあるのは **どのツールにも同じように効くもの** だけ。ツールにしか
  * 出てこない形（計測値の表・釘配列図・配布物にそろえた出力欄など）は、
  * そのツールの tool.css にあり、ツールの main.js がこの後に読み込む
- * （docs/plugin-architecture.md）。
+ * （docs/design/ui.md）。
  *
  * 設計の考え方と、部品の一覧は design/index.html（/design/）に置いてある。
  */

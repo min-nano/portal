@@ -217,7 +217,7 @@ def test_nobody_gets_in_when_the_staff_domain_is_unset(monkeypatch):
 
 
 def test_external_users_are_refused_too_when_the_staff_domain_is_unset(monkeypatch):
-    # 設定の漏れなので、外部ユーザーも含めて誰も通さない（README のとおり）。
+    # 設定の漏れなので、外部ユーザーも含めて誰も通さない（docs/setup.md のとおり）。
     monkeypatch.setenv("ALLOWED_EMAIL_DOMAINS", "")
     monkeypatch.setenv("ALLOW_EXTERNAL_USERS", "true")
 

@@ -1,5 +1,5 @@
 // 小規模木造建築物 必要壁量 計算ツールの名乗り（マニフェスト）。
-// 書き方は README の「🧩 土台とツール」と、
+// 書き方は docs/design/platform.md と、
 // src/excel-report-formatter/tool.js のコメントを参照。
 
 import { fileURLToPath } from 'node:url';

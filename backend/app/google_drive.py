@@ -21,7 +21,7 @@ Drive から直接読むのに使う。
 JSON 鍵ファイルなしで動作するよう、Cloud Run 上ではランタイム
 サービスアカウントの IAM Credentials API（signJwt）で署名する。この方式には
 ランタイム SA が自分自身に対して roles/iam.serviceAccountTokenCreator を
-持っている必要がある（README 参照）。ローカル開発では
+持っている必要がある（docs/setup.md 参照）。ローカル開発では
 GOOGLE_APPLICATION_CREDENTIALS に JSON 鍵を指定すればそのまま動く。
 """
 
@@ -432,7 +432,7 @@ def delegated_read_token(user_email: str) -> tuple[str, datetime.datetime | None
 
     PDF の結合だけが使う。数百 MB のスキャンを Cloud Run と Hosting を
     通して運ぶと転送量が掛かるので、ブラウザがこのトークンで Drive から直接
-    読む（README「PDF 結合ツール」）。トークンは本人が Drive で
+    読む（docs/tools/pdf-book-merger.md）。トークンは本人が Drive で
     読めるものすべてを、期限（1 時間。代理の仕組みで決まり、短くできない）まで
     読めるので、ほかの用途には渡さない。
 

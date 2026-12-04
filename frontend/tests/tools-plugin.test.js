@@ -87,7 +87,7 @@ describe('マニフェスト', () => {
     }
   });
 
-  it('説明は 1 行・40 字まで（長い説明は読まれないので、詳しくは README に書く）', () => {
+  it('説明は 1 行・40 字まで（長い説明は読まれないので、詳しくは docs/tools/ に書く）', () => {
     for (const tool of tools) {
       const description = tool.description.trim();
       expect(description, tool.id).not.toContain('\n');

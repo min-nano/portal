@@ -21,7 +21,7 @@ site_settings/site に置く（中身の決めごとは site_settings.py）:
 <ツール名>・site_settings/site）はこのモジュールが決める。
 
 アクセスには Cloud Run のランタイムサービスアカウントの ADC をそのまま使う。
-ランタイム SA に roles/datastore.user を付与しておくこと（README 参照）。
+ランタイム SA に roles/datastore.user を付与しておくこと（docs/setup.md 参照）。
 """
 
 import threading

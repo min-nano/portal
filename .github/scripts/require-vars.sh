@@ -19,6 +19,6 @@ for name in "$@"; do
 done
 
 if [ "${#missing[@]}" -gt 0 ]; then
-  echo "::error::リポジトリ変数が未設定です: ${missing[*]}（README「GitHub Actions（CI/CD）」参照）"
+  echo "::error::リポジトリ変数が未設定です: ${missing[*]}（docs/setup.md「8. GitHub Actions（CI/CD）」参照）"
   exit 1
 fi
