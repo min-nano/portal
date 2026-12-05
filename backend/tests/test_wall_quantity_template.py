@@ -7,7 +7,7 @@
 このテストは wall_quantity_mapping.json が指しているセルに、記録したとおりの
 ラベル・選択肢が入っていることを実物に対して確かめる。ここが落ちたら、
 配布物を開いて読み直し、マッピングを直すのが正しい対応
-（README「表計算ツールが改訂されたときの手順」を参照）。
+（docs/tools/wall-quantity-calculator.md「表計算ツールが改訂されたときの手順」を参照）。
 """
 
 import hashlib

@@ -164,7 +164,7 @@ jobs:
       - name: Setup Node.js
         # Node 24（同梱の npm 11）に揃える。Dependabot は npm 11 で
         # package-lock.json を書くので、npm 10（Node 22）の npm ci だと
-        # 両者の書き方の違いで落ちることがある（README「ローカル開発」参照）。
+        # 両者の書き方の違いで落ちることがある（docs/development.md「ローカル開発」参照）。
         # Node のバージョンは、このファイル・deploy.yml・preview.yml で揃える。
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -355,7 +355,7 @@ jobs:
     # 変える PR も、変えた後の内容でレビューされる。
     #
     # 必要な設定（Claude Console 側の WIF、リポジトリ変数）は
-    # README「Claude による PR レビュー（PR エージェント）」を参照。
+    # docs/pr-review.md を参照。
     needs: [test-core, test-backend, test-frontend, test-firestore-rules]
     if: >-
       github.event_name == 'pull_request' &&
@@ -574,7 +574,7 @@ jobs:
             if [ "$status" -eq 2 ]; then
               exit 1
             elif [ "$status" -ne 0 ]; then
-              echo "::error::Approve できませんでした。Settings → Actions → General の「Allow GitHub Actions to create and approve pull requests」が有効か確認してください（README「Claude による PR レビュー（PR エージェント）」参照）。"
+              echo "::error::Approve できませんでした。Settings → Actions → General の「Allow GitHub Actions to create and approve pull requests」が有効か確認してください（docs/pr-review.md 参照）。"
               exit 1
             fi
           else

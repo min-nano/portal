@@ -36,7 +36,7 @@ jobs:
         # 釘配列諸定数の唯一の計算実装（core/）を wasm にして
         # backend/app/wasm/ へ置く。成果物はコミットしていないので、デプロイの
         # たびにここで作る。これがイメージに入り、サーバ自身の計算にも、画面へ
-        # 配る /core.wasm にも使われる（README「計算の一元管理（Rust → wasm）」）。
+        # 配る /core.wasm にも使われる（docs/design/core.md）。
         run: core/build.sh
       - name: Assemble the backend runtime configuration
         # 本番バックエンドのランタイム環境変数をここで組み立て、次のステップで
@@ -80,7 +80,7 @@ jobs:
           env_vars="$env_vars;DWD_SERVICE_ACCOUNT_EMAIL=$RUNTIME_SA_EMAIL"
           env_vars="$env_vars;SETTINGS_CHANNEL_PATH=static-channels/production"
           # 任意。外部ユーザー（組織外のアカウント）を使わせるときだけ true にする
-          # （README「外部ユーザー」）。値はバックエンドが true かどうかだけを見る。
+          # （docs/design/security.md「外部ユーザー」）。値はバックエンドが true かどうかだけを見る。
           # 空白・改行・; は取り除く（残ると環境変数の受け渡しの書式が壊れる）。
           allow_external=$(printf '%s' "$ALLOW_EXTERNAL_USERS" | tr -d '[:space:];' | tr '[:upper:]' '[:lower:]')
           # 1・yes などと書くと黙ってオフになるので、空・true・false 以外は止める。
@@ -112,7 +112,7 @@ jobs:
         # 公開設定（--no-invoker-iam-check）だけはここで渡さない。IAM の
         # アノテーションを変更するには run.services.setIamPolicy が要るが、
         # 値は初回セットアップから変わらないため、毎回渡す必要がない
-        # （README「Cloud Run 初回デプロイ」参照）。
+        # （docs/setup.md「6. Cloud Run 初回デプロイ」参照）。
         run: |
           gcloud run deploy portal-api \
             --source backend \
@@ -158,7 +158,7 @@ jobs:
         # 「プロジェクトの既定サイト」を探しに行くが、2026-10-15 以降に作った
         # プロジェクトでは既定サイトが自動では作られない（オンデマンド作成）ため、
         # 404 Site Not Found で落ちうる。サイト自体はセットアップ時に
-        # hosting:sites:create で作成済みの前提（README「7. Firebase Hosting」）。
+        # hosting:sites:create で作成済みの前提（docs/setup.md「7. Firebase Hosting」）。
         env:
           SITE_ID: '${{ vars.SITE_ID }}'
         run: |

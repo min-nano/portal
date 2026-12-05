@@ -15,9 +15,6 @@
 //! CN50 のような張り分け）。壁が持つのは、面材を張る**軸組**（階高・幅・
 //! 間柱ピッチと、軸組材の見付け幅）だけ。軸組材の見付け幅からは、釘が刺さる
 //! 材の縁端距離（適用範囲 3.3(1)④ の軸材側）が決まる。
-//!
-//! 移植元は GAS 版 gas-timber-panel-shear-calculator と、その Python 移植
-//! （backend/app/panel_shear.py の計算部分）。
 
 use crate::format::{format_dimension, format_int, significant, SIGNIFICANT_DIGITS};
 use crate::frame::{self, Frame};

@@ -1,10 +1,9 @@
 """Google Drive へのアクセス（ユーザー代理 / domain-wide delegation）。
 
 Clerk JWT で確認したメールアドレスのユーザーとして Drive を読み書きする。
-GAS 版の「実行ユーザーの権限で DriveApp を読む」に相当し、雛形ファイルに
-アクセス権のあるユーザーだけが雛形を取得できるという権限モデルをそのまま
-維持する。ファイルを選ぶ画面に出す一覧（drive_browser）も同じ代理アクセスで
-取るので、選べるのも開けるのも本人に権限のあるものだけになる。
+雛形ファイルにアクセス権のあるユーザーだけが雛形を取得できる。ファイルを
+選ぶ画面に出す一覧（drive_browser）も同じ代理アクセスで取るので、選べるのも
+開けるのも本人に権限のあるものだけになる。
 
 スコープは用途で 2 段階に分けている:
 
@@ -12,7 +11,9 @@ GAS 版の「実行ユーザーの権限で DriveApp を読む」に相当し、
     確認だけを行う（現況検査レポート作成ツールはこちらだけで完結する）。
   * delegated_write_session() … drive + documents。構造計算安全証明書
     作成ツールが、雛形の Google ドキュメントを複製して差し替え、PDF を
-    Drive へ保存するために使う。書き込みが必要な操作だけこちらを使う。
+    Drive へ保存するために使う。面材張り大壁の計算書の保存も同じものを使う
+    （documents は使わないが、トークンは 2 つのスコープをまとめて取る）。
+    書き込みが必要な操作だけこちらを使う。
 
 アクセストークンはブラウザへ渡さないのが原則。例外は delegated_read_token()
 （drive.readonly）だけで、PDF 結合ツールが数百 MB のスキャンを
@@ -21,7 +22,7 @@ Drive から直接読むのに使う。
 JSON 鍵ファイルなしで動作するよう、Cloud Run 上ではランタイム
 サービスアカウントの IAM Credentials API（signJwt）で署名する。この方式には
 ランタイム SA が自分自身に対して roles/iam.serviceAccountTokenCreator を
-持っている必要がある（README 参照）。ローカル開発では
+持っている必要がある（docs/setup.md 参照）。ローカル開発では
 GOOGLE_APPLICATION_CREDENTIALS に JSON 鍵を指定すればそのまま動く。
 """
 
@@ -202,7 +203,9 @@ def delegated_write_session(user_email: str) -> AuthorizedSession:
 
     証明書の生成は「雛形の複製 → プレースホルダー置換 → PDF 書き出し →
     複製の削除 → Drive へ保存」という流れで、いずれも実行ユーザー本人の
-    権限で行う。本人が書き込めない場所には保存できない。
+    権限で行う。本人が書き込めない場所には保存できない。面材張り大壁の
+    計算書の保存もこのセッションを使う（documents は使わないが、2 つの
+    スコープをまとめて取るので、どちらも登録が要る）。
     """
     return AuthorizedSession(
         _cached_credentials([DRIVE_SCOPE, DOCUMENTS_SCOPE], subject=user_email)
@@ -282,7 +285,7 @@ def find_latest_file(
 ) -> dict:
     """フォルダ内の同名ファイルのうち最新のもののメタデータを返す。
 
-    GAS 版 fetchTemplateBase64_ と同じ追従ルール: フォーマットが同じフォルダに
+    追従のルール: フォーマットが同じフォルダに
     同名で差し替えられても、最終更新日時が最も新しいもの（ゴミ箱は除く）を
     自動的に採用する。
     """
@@ -432,7 +435,7 @@ def delegated_read_token(user_email: str) -> tuple[str, datetime.datetime | None
 
     PDF の結合だけが使う。数百 MB のスキャンを Cloud Run と Hosting を
     通して運ぶと転送量が掛かるので、ブラウザがこのトークンで Drive から直接
-    読む（README「PDF 結合ツール」）。トークンは本人が Drive で
+    読む（docs/tools/pdf-book-merger.md）。トークンは本人が Drive で
     読めるものすべてを、期限（1 時間。代理の仕組みで決まり、短くできない）まで
     読めるので、ほかの用途には渡さない。
 

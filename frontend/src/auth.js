@@ -1,10 +1,9 @@
 // Clerk によるサインイン管理。
 //
 // Google アカウントでのログインのみを許可する（ソーシャル接続として Google
-// だけを有効にする設定は Clerk ダッシュボード側で行う。README 参照）。
+// だけを有効にする設定は Clerk ダッシュボード側で行う。docs/setup.md 参照）。
 // バックエンドはセッショントークンの email クレームを検証してそのユーザーの
-// 代理で Workspace API を呼ぶため、ここで取得するトークンが GAS 版の
-// 「アクセスしているユーザーとして実行」に相当する本人性の根拠になる。
+// 代理で Workspace API を呼ぶため、ここで取得するトークンが本人性の根拠になる。
 
 import { Clerk } from '@clerk/clerk-js';
 import { jaJP } from '@clerk/localizations';

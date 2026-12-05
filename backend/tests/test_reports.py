@@ -1,9 +1,7 @@
 """レポート生成 API（POST /api/tools/excel-report-formatter/reports）のテスト。
 
-旧リポジトリ（gas-addon-excel-report-formatter/functions/test_main.py）の
-テストを新 API に移植したもの。雛形はリクエストで受け取る代わりに Drive
-（テストでは FakeDrive）から取得し、応答は Base64 JSON ではなく xlsx の
-バイナリを直接返す。書き込み位置の期待値は mapping.json から解決する。
+雛形は Drive（テストでは FakeDrive）から取得し、応答は xlsx のバイナリを
+直接返す。書き込み位置の期待値は mapping.json から解決する。
 """
 
 from tests.util import (

@@ -83,7 +83,7 @@ def test_build_drops_characters_that_cannot_be_used():
 
 # --- ツールが同じ規則に乗っていること ---------------------------------------
 #
-# 3 つのツールがそれぞれ持っていた整形を土台へ寄せた（docs/shared-logic.md
+# 3 つのツールがそれぞれ持っていた整形を土台へ寄せた（docs/design/shared-logic.md
 # §2.2）。同じ入力には、ツールが違っても同じ答えが出る。
 
 def test_the_tools_share_one_rule():

@@ -113,7 +113,7 @@ def _read_wasm() -> bytes:
         raise RuntimeError(
             f"計算実装（wasm）がありません: {WASM_PATH}\n"
             "リポジトリ直下で core/build.sh を実行して作成してください"
-            "（要 rustup。README「計算の一元管理（Rust → wasm）」参照）。"
+            "（要 rustup。docs/design/core.md 参照）。"
         ) from error
 
 

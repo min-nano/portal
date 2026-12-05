@@ -2,8 +2,7 @@
 
 フロントエンド（Firebase Hosting 上の SPA）は、Clerk でサインインした
 セッションのトークンを Authorization: Bearer ヘッダーに付けて API を呼ぶ。
-ここでは GAS 版の「実行ユーザーとして実行」に相当する本人確認として、
-以下を検証したうえでメールアドレスを取り出す。
+ここでは本人確認として、以下を検証したうえでメールアドレスを取り出す。
 
   1. iss が CLERK_ISSUER に列挙した発行者のいずれかであること
      （本番インスタンスに加え、PR プレビュー用の開発インスタンスを併記できる）
@@ -21,14 +20,14 @@ email は Clerk の既定のセッショントークンには含まれないた�
 
     {"email": "{{user.primary_email_address}}"}
 
-を設定しておく必要がある（README 参照）。社内ユーザーでは、ここで得た
+を設定しておく必要がある（docs/setup.md 参照）。社内ユーザーでは、ここで得た
 メールアドレスがそのまま Workspace API の代理アクセス（domain-wide
 delegation）の impersonate 対象になる。
 
 外部ユーザー（組織外の Google アカウント）は、代理アクセスが効かない
 （Workspace の外のアカウントにはなりかわれない）ため、Drive を使わない
 機能だけを使える。Drive を使う入口と全員共通の設定の書き換えは
-portal_sdk が断る（README「外部ユーザー」）。
+portal_sdk が断る（docs/design/security.md「外部ユーザー」）。
 """
 
 import fnmatch
@@ -161,7 +160,7 @@ def verify_token(token: str) -> User:
         # ユーザーにもしない）。Workspace のアドレスには + を使えないので社員は
         # 困らない。一方、社員+x@社内ドメイン 宛てのメールは社員本人（や、そのメールを
         # 読める人）に届くので、そのサブアドレスで個人の Google アカウントを作られ
-        # うる。主な守りは README「外部ユーザー」の前提の表（1〜7）で、これは二重の
+        # うる。主な守りは docs/design/security.md「外部ユーザー」の前提の表（1〜7）で、これは二重の
         # 守り（別名やキャッチオールは防げない）。
         if "+" in local_part:
             raise _not_allowed(email)

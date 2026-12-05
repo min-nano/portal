@@ -2,7 +2,7 @@
 
 雛形（社外秘フォーマットの .xlsx）は Drive 上のファイルを「フォルダ +
 ファイル名」で覚えておき、生成のたびに実行ユーザー本人の代理で最新版を
-取得する。本人に閲覧権限が無ければここで失敗する（GAS 版と同じ境界）。
+取得する。本人に閲覧権限が無ければここで失敗する。
 
 土台から借りているもの（認証・代理アクセス・共有設定・エラーの返し方）は
 portal_sdk にある。
@@ -54,8 +54,7 @@ async def save_template_selection(request: Request, user: User = Depends(require
     """ファイル選択ダイアログで選ばれた雛形の親フォルダ ID とファイル名を保存する。
 
     ダイアログはファイルを選ぶだけなので、種類の確認は土台が行う
-    （GAS 版 saveTemplateSelection と同じルール: ネイティブ .xlsx のみ許可し、
-    親フォルダを特定できないファイルは拒否する）。
+    （ネイティブ .xlsx のみ許可し、親フォルダを特定できないファイルは拒否する）。
     """
     file_id = (await portal_sdk.json_body(request)).get("fileId")
     return TEMPLATE.save(portal_sdk.delegated_session(user), file_id)

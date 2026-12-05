@@ -5,9 +5,9 @@
 画面も動かすので、二重にテストを書くと「どちらが正か」が分かりにくくなる。
 
 ここで確かめるのは、サーバがその実装を**正しく呼べていること**:
-  - コミットしてある .wasm を読み込めて、版とハッシュが取れる
+  - core/build.sh でビルドした .wasm を読み込めて、版とハッシュが取れる
   - JSON の受け渡し（線形メモリの確保・解放）が往復する
-  - グレー本の計算例が、GAS 版・Python 版と同じ数字で返る
+  - グレー本 表 3.2.1 の配列が、本に載っている数字で返る
   - 失敗が例外として上がる
 """
 
@@ -43,7 +43,7 @@ def compute(wall=None, **overrides) -> dict:
     return response["walls"][0]["panelReports"][0]
 
 
-def test_the_committed_wasm_loads():
+def test_the_built_wasm_loads():
     assert nail_core.WASM_PATH.exists()
     assert nail_core.wasm_bytes().startswith(b"\x00asm")
     assert len(nail_core.sha256()) == 64

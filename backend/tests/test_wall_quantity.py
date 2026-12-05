@@ -314,7 +314,7 @@ def test_file_name_drops_characters_that_cannot_be_used():
 
 
 def test_file_name_follows_the_same_rule_as_the_pdf_tools():
-    """整形は土台の規則 1 つ（docs/shared-logic.md §2.2）。
+    """整形は土台の規則 1 つ（docs/design/shared-logic.md §2.2）。
 
     このツールだけ制御文字と前後のドットが残っていたが、PDF を返すツールと
     同じ規則に揃えた。

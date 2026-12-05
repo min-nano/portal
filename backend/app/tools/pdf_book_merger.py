@@ -10,7 +10,7 @@
 たびに掛かる）。そこで中身は運ばず、本人の代理（読み取り専用）のアクセス
 トークンを画面へ渡し、画面が Drive から直接読む（drive-download.js）。
 
-ほかのツールはブラウザへトークンを渡さない（README「4. Drive のファイル選択」）。
+ほかのツールはブラウザへトークンを渡さない（docs/design/platform.md「Drive のファイル選択」）。
 ここだけの例外で、渡すのは drive.readonly のトークンを 1 つ（期限 1 時間ほど）。
 応答はどこにも残さない（Cache-Control: no-store）。
 
