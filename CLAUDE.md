@@ -11,6 +11,12 @@
   これから作るもの（未実装の設計・ロードマップ）は docs/plans/ に置き、リリースしたら
   docs/design/ や docs/tools/ へ移す。
 
+## 公開リポジトリ
+
+- **このリポジトリは公開である。** 社外秘のもの（Excel や Google ドキュメントの雛形、生成した書類）は
+  リポジトリに置かず、利用者の Google Workspace の Drive に置く。読み書きはいつも、サインインした本人の
+  Drive の権限の範囲で行う（仕組みは docs/design/security.md）。
+
 ## PR の運用
 
 - **PR は必ず下書き（draft）で作る。** 自動レビュー（`.github/workflows/tests.yml` の `review`
