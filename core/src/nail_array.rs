@@ -11,8 +11,7 @@
 //! このモジュールが「唯一の計算実装」で、画面に表示する値も PDF 計算書に
 //! 印字する値も必ずここを通る。同じ .wasm を画面（ブラウザ）とサーバ
 //! （Cloud Run）の両方が動かすので、実装が 2 つに分かれることがない。
-//! 関数の粒度と式番号のコメントは、GAS 版 gas-timber-panel-shear-calculator
-//! の src/NailArrayConstants.js から引き継いでいる。
+//! 関数はグレー本の式ごとに分け、式番号をコメントに書く。
 
 /// 入力が計算できないときのエラー。文面はそのまま利用者に見せられる日本語。
 #[derive(Debug, Clone, PartialEq)]
@@ -255,7 +254,7 @@ pub fn build_rectangular_grid(xs: &[f64], ys: &[f64]) -> Vec<Nail> {
 
 #[cfg(test)]
 mod tests {
-    //! GAS 版 tests/NailArrayConstants.test.js から引き継いだテスト構成:
+    //! テストの構成:
     //!   1. グレー本 3.2【解説】の計算例（図 3.2.2）を再現する統合テスト。
     //!   2. 各関数単位のユニットテスト。
     //!   3. 入力検証・エッジケース。

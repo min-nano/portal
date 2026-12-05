@@ -1,9 +1,8 @@
 """全利用者共通の共有設定の読み書き（Firestore）。
 
-GAS 版のスクリプトプロパティ（TEMPLATE_FOLDER_ID / TEMPLATE_FILE_NAME）に
-相当する置き場。当初は Drive 上の JSON ファイルも検討したが、管理ユーザーが
-ファイルを誤って編集・削除して設定を壊すリスクがあるため、人が直接触らない
-Firestore に保存する。
+雛形の場所（フォルダ ID とファイル名）などを置く。Drive 上の JSON ファイルも
+検討したが、管理ユーザーがファイルを誤って編集・削除して設定を壊すリスクが
+あるため、人が直接触らない Firestore に保存する。
 
 チャンネル（本番 / 開発 / PR プレビュー。config.settings_channel_path() が返す）
 の下の、コレクション tool_settings のドキュメント（ID = ツール名）に保存する:

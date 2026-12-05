@@ -33,7 +33,7 @@ npm run dev
 
 ## テスト
 
-旧リポジトリのテスト（Cloud Function の pytest・GAS の jest）を新構成に移植しています。CI（`.github/workflows/tests.yml`）が push / PR ごとに実行します。
+CI（`.github/workflows/tests.yml`）が push / PR ごとに実行します。
 
 ```bash
 # 計算（Rust）: グレー本 3.2・3.3 の式、必要壁量と柱の小径、入力の解釈・表示の桁揃え。
@@ -155,7 +155,7 @@ frontend/                     # Firebase Hosting に載せる SPA (Vite)
                               # ツール（1 つにつき 1 ディレクトリ。tool.js が名乗り、
                               # page.html が中身、tool.css がそのツールにしか出てこない形、
                               # icon.svg がトップページのツール一覧に出す絵）
-  src/excel-report-formatter/ # フォーム本体（GAS 版 index.html の移植）
+  src/excel-report-formatter/ # 傾斜測定の報告フォーム
     photo-reading.js          # 写真から読んだ文字を、物件名と部屋（階・室名）にする
     room-dialog.js            # 読んだ部屋を一覧で確かめるダイアログ
   src/paddle-ocr/             # 写真の文字の読み取り（PaddleOCR の PP-OCRv5 を onnxruntime-web で動かす）
@@ -195,7 +195,7 @@ backend/                      # Cloud Run サービス (FastAPI)
   app/google_docs.py          # Docs API（雛形のプレースホルダー置換）
   app/settings_store.py       # 共有設定（Firestore）
   app/site_settings.py        # ポータルの名前とロゴ（/api/site。ロゴの確かめと base64 での保存）
-  app/excel_report.py         # Excel 生成（旧 functions/main.py の移植）
+  app/excel_report.py         # Excel 生成（書き込み位置は mapping.json）
   app/mapping.json            # セルマッピング（単一の情報源）
   app/structural_cert.py      # 証明書の生成・PDF 解析
   app/structural_cert_mapping.json  # 証明書の雛形マッピング（単一の情報源）

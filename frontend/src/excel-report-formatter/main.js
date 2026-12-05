@@ -1,10 +1,9 @@
 // 現況検査レポート作成ツール（傾斜測定 報告フォーム）。
 //
-// GAS 版 gas/index.html のフォームロジックを移植したもの。
-//   - google.script.run → Clerk トークン付きの fetch（/api/**）
-//   - Google Picker → Drive をたどるファイル選択（../drive-picker.js）
-//   - フォーム定義（MEASUREMENT_GROUPS / VALIDATION）→ /config API から取得
-//     （mapping.json が単一の情報源になり、手動同期が不要になった）
+//   - API は Clerk トークン付きの fetch（/api/**）で呼ぶ
+//   - 雛形は Drive をたどるファイル選択（../drive-picker.js）で選ぶ
+//   - フォーム定義（計測点の並びとバリデーション）は /config API から取得する
+//     （mapping.json が単一の情報源）
 
 import '../styles.css';
 import './tool.css';

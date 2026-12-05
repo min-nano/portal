@@ -1,5 +1,4 @@
 // フォームの純粋ロジック（form-logic.js）の単体テスト。
-// 旧リポジトリで GAS 側の挙動として固定していたバリデーション仕様を引き継ぐ。
 
 import { describe, expect, it } from 'vitest';
 import {

@@ -1,7 +1,6 @@
 """傾斜測定報告書（Excel）の生成。
 
-gas-addon-excel-report-formatter の Cloud Function（functions/main.py）から
-移植した生成ロジック。書き込み位置（セルマッピング）は mapping.json に
+書き込み位置（セルマッピング）は mapping.json に
 切り出しており、フォーマットが微修正された場合は原則 mapping.json を
 編集するだけで追従できる。
 """
@@ -42,9 +41,8 @@ def load_mapping() -> dict:
 def form_config() -> dict:
     """フロントエンドがフォームを組み立てるための設定を mapping.json から導出する。
 
-    GAS 版ではフロントエンドの MEASUREMENT_GROUPS / VALIDATION 定数を
-    mapping.json と手動で一致させる必要があったが、本ポータルでは API で
-    配信することで mapping.json を単一の情報源にする。
+    フロントエンドに定数を持たせず API で配信することで、mapping.json を
+    単一の情報源にする。
     """
     mapping = load_mapping()
     groups: list[dict] = []

@@ -35,7 +35,7 @@
 設計を置いていましたが、土台を直すたびに追従の PR が要る・横断的な変更が
 リポジトリを跨ぐ、という費用に見合わないため取り下げました。代わりに
 **同じことを別々のツールが書いている箇所を、土台へ寄せていきます**。
-寄せたものと寄せないものは **[shared-logic.md](shared-logic.md)**、残りの段は [plans/shared-logic.md](../plans/shared-logic.md) にあります。
+寄せたものと寄せないものは **[shared-logic.md](shared-logic.md)**、残りは [plans/shared-logic.md](../plans/shared-logic.md) にあります。
 
 ## 雛形のプレビュー
 

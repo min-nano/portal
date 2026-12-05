@@ -62,15 +62,15 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
    https://www.googleapis.com/auth/documents
    ```
 
-   スコープの使い分けは次のとおりで、バックエンドは操作ごとに必要な方だけのトークンを取ります（`google_drive.delegated_session` / `delegated_write_session`）。
+   スコープの使い分けは次のとおりです。読むだけの操作は `drive.readonly` のトークン（`google_drive.delegated_session`）、書き込む操作は `drive` と `documents` をまとめたトークン（`delegated_write_session`）を取ります。
 
    | スコープ | 使う場面 |
    | --- | --- |
    | `drive.readonly` | 選ばれたファイルの確認と雛形の取得、編集する PDF の読み込み、ファイル選択ダイアログに出す一覧（現況検査レポート作成ツールはこれだけで完結） |
-   | `drive` | PDF の Drive への保存（構造計算安全証明書・釘配列諸定数の計算書に共通） |
+   | `drive` | PDF の Drive への保存（構造計算安全証明書・面材張り大壁の計算書に共通） |
    | `documents` | 構造計算安全証明書の雛形（Google ドキュメント）のプレースホルダー置換 |
 
-   ※ 書き込みスコープは代理するユーザー本人の権限の範囲でしか効きません（本人が書けない場所へは保存できません）。PDF を保存するツールを使わない場合は `drive.readonly` だけの登録で構いません。`documents` が要るのは証明書ツールだけです（釘配列諸定数の計算書は雛形を使わず、バックエンドが PDF を直接組み立てます）。
+   ※ 書き込みスコープは代理するユーザー本人の権限の範囲でしか効きません（本人が書けない場所へは保存できません）。PDF を保存するツールを使わない場合は `drive.readonly` だけの登録で構いません。**PDF を Drive へ保存するツール（構造計算安全証明書・面材張り大壁）を使うなら、`drive` と `documents` の両方を登録してください。** 書き込み用のトークンは 2 つのスコープをまとめて取るため（`google_drive.delegated_write_session`）、片方だけでは面材張り大壁の保存も失敗します（`documents` を実際に使うのは証明書の雛形の置換だけです）。
 
    **スコープを登録したのに HTTP 403 になる場合**: スコープ不足ではなく、GCP プロジェクトで API 自体が有効になっていない（`SERVICE_DISABLED`）ことがあります。特に Google Docs API は有効化を忘れやすいので、「2. GCP プロジェクト」の `gcloud services enable` に `docs.googleapis.com` が含まれているか確認してください。画面に出るエラーには Google からの応答がそのまま添えられるので、そちらでどちらの原因かを判別できます。
 
@@ -82,7 +82,7 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
 
 ## 5. 共有設定（Firestore）
 
-GAS 版のスクリプトプロパティに相当する、全利用者共通の設定置き場です。人が直接編集できるファイルに置くと管理ユーザーの誤操作で設定が壊れる恐れがあるため、Firestore を使います。手動でのデータ投入は不要で、画面のタイトル右にある雛形の「設定」ボタン（ツールごと）と、アカウントのメニューの「設定」（ポータルの名前とロゴ）から保存されます。
+全利用者共通の設定置き場です。人が直接編集できるファイルに置くと管理ユーザーの誤操作で設定が壊れる恐れがあるため、Firestore を使います。手動でのデータ投入は不要で、画面のタイトル右にある雛形の「設定」ボタン（ツールごと）と、アカウントのメニューの「設定」（ポータルの名前とロゴ）から保存されます。
 
 ```bash
 # Firestore データベース（Native モード）を作成し、ランタイム SA に読み書き権限を付与
@@ -143,7 +143,7 @@ preview-channels/pr-29/tool_settings/excel-report-formatter
 
 順序が重要です。1 を先に済ませておけば、新コードが出た瞬間から正しいパスに中身があります。逆にコピーが後になると、本番が空のチャンネルを読み、雛形設定が消えたように見えます（データは失われず、コピーすれば復帰します）。移行が済んだら、旧パスの `tool_settings` コレクションは削除して構いません。
 
-雛形ファイル自体は GAS 版と同じ運用です: ネイティブ .xlsx のままフォルダ内に置き、社内の閲覧可能者だけに共有する（SA への共有は不要。読むのは常に利用者本人の代理トークン）。
+雛形ファイル自体は Drive で管理します: ネイティブ .xlsx のままフォルダ内に置き、社内の閲覧可能者だけに共有する（SA への共有は不要。読むのは常に利用者本人の代理トークン）。
 
 ## 6. Cloud Run 初回デプロイ
 
@@ -192,7 +192,7 @@ Hosting は `https://<サイトID>.firebaseapp.com` でも同じアプリを配�
 
 > **`--set-env-vars` は既存の環境変数を置き換えます。** そのため GCP コンソールや `gcloud run services update` で足した変数は、次のデプロイで消えます。値を変えるときは必ずリポジトリ変数側を直してください（`gh variable set <名前> --body <値>` の後、`main` に push するか `deploy.yml` を再実行）。
 >
-> **シークレット（GitHub の Secrets）は使っていません。** 上記はいずれも秘匿値ではないからです（Clerk の Publishable Key は公開前提でフロントエンドにも埋め込まれ、バックエンドの GCP 認証は WIF とランタイム SA の ADC で行うため API キーの類がありません）。将来どうしても秘匿値が要る場合は、GitHub Secrets から環境変数として渡すのではなく **Secret Manager に置いて `--set-secrets` で参照** してください。Cloud Run の環境変数はサービスの閲覧権限があれば誰でも読めます（`--set-env-vars` は `--set-secrets` の設定を消しません）。
+> **デプロイにシークレット（GitHub の Secrets）は使っていません**（Secret は、カバレッジを Codecov へ送る `CODECOV_TOKEN` だけ。[development.md](development.md#codecov)）。上記はいずれも秘匿値ではないからです（Clerk の Publishable Key は公開前提でフロントエンドにも埋め込まれ、バックエンドの GCP 認証は WIF とランタイム SA の ADC で行うため API キーの類がありません）。将来どうしても秘匿値が要る場合は、GitHub Secrets から環境変数として渡すのではなく **Secret Manager に置いて `--set-secrets` で参照** してください。Cloud Run の環境変数はサービスの閲覧権限があれば誰でも読めます（`--set-env-vars` は `--set-secrets` の設定を消しません）。
 
 ## 7. Firebase Hosting
 
@@ -236,7 +236,7 @@ Hosting は `https://<サイトID>.firebaseapp.com` でも同じアプリを配�
 | `codecov/patch` | `tests.yml` の `codecov` ジョブがキューのコミットの計測も Codecov へ送り、Codecov がそのコミットに付ける |
 | `Preview environment` | `preview.yml` はキューでも起動するが、プレビューは作らずジョブを飛ばす（飛んだジョブは必須チェックとして成功に数えられる） |
 
-必須チェックを増やすときは、そのワークフローにも `merge_group` を足すこと（足さないとキューが結果を待ち続け、時間切れで PR がキューから外れる）。Settings → Secrets and variables → Actions に以下の **Variables** を設定してください。**Secrets は使いません**（理由は「ランタイム環境変数の出どころ」）。
+必須チェックを増やすときは、そのワークフローにも `merge_group` を足すこと（足さないとキューが結果を待ち続け、時間切れで PR がキューから外れる）。Settings → Secrets and variables → Actions に以下の **Variables** を設定してください。**デプロイに Secrets は使いません**（理由は「ランタイム環境変数の出どころ」）。
 
 フロントエンドのビルドとバックエンドのランタイム設定は、本番・プレビューともこの表の値だけから決まります。GCP 側に手で設定しておく値はありません。
 

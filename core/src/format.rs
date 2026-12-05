@@ -5,7 +5,7 @@
 //! 出るので、画面（JavaScript）とサーバ（Python）は整形を一切しない。
 
 /// 有効桁数。Zxy ≈ 0.0036 のように小さい値でも Cxy = Zpxy / Zxy を自分で
-/// 検算できるだけの桁を確保する（GAS 版の画面表示と同じ 6 桁）。
+/// 検算できるだけの桁を確保する。
 pub const SIGNIFICANT_DIGITS: usize = 6;
 
 /// 有効桁数で整形する（整数部には 3 桁区切りを付ける）。
@@ -39,7 +39,7 @@ pub fn significant(value: f64, digits: usize) -> String {
 /// 整数として 3 桁区切りで整形する（釘本数・面材面積など）。
 ///
 /// 端数は偶数丸め（0.5 は近い方の偶数へ）。Rust の書式指定と Python の
-/// round() が同じ規則なので、移植の前後で表示が変わらない。
+/// round() が同じ規則なので、Python で計算していた頃の計算書と表示が変わらない。
 pub fn format_int(value: f64) -> String {
     if !value.is_finite() {
         return "-".to_string();

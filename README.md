@@ -1,6 +1,6 @@
 # 社内ポータル (portal)
 
-社内向けツールをまとめる Web ポータルです。GAS（Google Apps Script）で運用してきたツールを、デプロイ・URL 管理の制約が少ない構成へ移行していきます。
+社内向けツールをまとめる Web ポータルです。
 
 ポータルは **「土台（portal）＋ ツール」** という作りです。土台はサインイン・Drive への代理アクセス・共有設定・画面のデザインシステムと共通の部品・CI/CD といった、どのツールにも同じように効くものだけを持ちます。ツールは自分で自分を名乗り、土台がそれを読んで組み立てます（[docs/design/platform.md](docs/design/platform.md)）。
 
@@ -11,12 +11,12 @@
 | ツール | 内容 |
 | --- | --- |
 | [現況検査レポート作成ツール](docs/tools/excel-report-formatter.md) | 傾斜測定の報告フォームから、Drive の雛形に記入した Excel を作る |
-| [構造計算安全証明書 作成ツール](docs/tools/structural-cert-formatter.md) | 第四号書式の証明書の PDF を作って Drive へ保存する。保存した PDF を開き直して編集もできる |
+| [構造計算安全証明書 作成ツール](docs/tools/structural-cert-formatter.md) | 第四号書式の証明書の PDF を作る |
 | [面材張り大壁 計算ツール](docs/tools/timber-panel-shear-calculator.md) | グレー本 3.3・3.2 の計算をして、計算書の PDF を作る |
 | [小規模木造建築物 必要壁量 計算ツール](docs/tools/wall-quantity-calculator.md) | 日本住宅・木材技術センターの表計算ツールに記入した Excel を作る |
 | [PDF 結合ツール](docs/tools/pdf-book-merger.md) | PDF をいくつも 1 つに結合して確かめる |
 
-これから作るもの（見積書・契約書等 作成ツールなど）は [docs/plans/roadmap.md](docs/plans/roadmap.md) にあります。
+これから作るものは [docs/plans/roadmap.md](docs/plans/roadmap.md) にあります。
 
 ## システム構成
 
@@ -44,7 +44,7 @@ Firebase Hosting  ──  /api/** リライト  ──▶  Cloud Run (portal-api
 ### 認証と権限
 
 * バックエンドは Clerk のセッション JWT を検証し、トークンのメールアドレスで利用者を決めます。許可したドメイン（`ALLOWED_EMAIL_DOMAINS`）のアカウントが**社内ユーザー**です。
-* Drive には、サービスアカウントが **domain-wide delegation でその社内ユーザーになりかわって**アクセスします。見られるのは本人が Drive で見られるものだけです（GAS の「ウェブアプリにアクセスしているユーザーとして実行」と同じ境界）。
+* Drive には、サービスアカウントが **domain-wide delegation でその社内ユーザーになりかわって**アクセスします。見られるのは本人が Drive で見られるものだけです。
 * 組織外のアカウント（**外部ユーザー**）は既定では通しません。通すと決めた場合も、使えるのは Drive を使わないツールだけです。
 * 共有設定は Firestore に置き、バックエンドだけが触ります（クライアント SDK からは全面拒否）。
 
@@ -61,7 +61,7 @@ Firebase Hosting  ──  /api/** リライト  ──▶  Cloud Run (portal-api
    * **Sessions → Customize session token** に `{"email": "{{user.primary_email_address}}"}` を入れます（バックエンドはこのメールアドレスで判定します）。
    * 本番のドメインを本番インスタンスに、プレビューの URL のパターンを開発インスタンスの Allowed origins に登録します。
 2. **[GCP プロジェクト](docs/setup.md#2-gcp-プロジェクト)** — 必要な API を有効にし、ランタイム用のサービスアカウント（`portal-api`）を作って、自分自身の署名権限（`roles/iam.serviceAccountTokenCreator`）を付けます。
-3. **[Domain-wide delegation](docs/setup.md#3-domain-wide-delegation代理アクセス)** — 管理コンソールで、ランタイム SA のクライアント ID に Drive のスコープを登録します（`drive.readonly` は必須。書き込みや Docs のスコープは、使うツールに応じて足します）。
+3. **[Domain-wide delegation](docs/setup.md#3-domain-wide-delegation代理アクセス)** — 管理コンソールで、ランタイム SA のクライアント ID に Drive のスコープを登録します（`drive.readonly` は必須。PDF を Drive へ保存するツールを使うなら `drive` と `documents` の両方も）。
 4. **[Drive のファイル選択](docs/setup.md#4-drive-のファイル選択設定不要)** — 設定は要りません。
 5. **[共有設定（Firestore）](docs/setup.md#5-共有設定firestore)** — Native モードのデータベースを作り、ランタイム SA に `roles/datastore.user` を付けます。データは画面から入れるので、手で入れるものはありません。
 6. **[Cloud Run](docs/setup.md#6-cloud-run-初回デプロイ)** — サービスの器を作るため、初回だけ手でデプロイします（サービス名とリージョンは `firebase.json` のリライト先と CI に合わせます）。環境変数は CI が毎回渡します。
@@ -71,7 +71,7 @@ Firebase Hosting  ──  /api/** リライト  ──▶  Cloud Run (portal-api
      --project "$PROJECT_ID" --service-account "portal-api@$PROJECT_ID.iam.gserviceaccount.com" \
      --no-invoker-iam-check
    ```
-7. **[Firebase Hosting](docs/setup.md#7-firebase-hosting)** — 同じ GCP プロジェクトに Firebase を足して既定のサイトを作り、`.firebaserc` の `default` をプロジェクト ID にします。
+7. **[Firebase Hosting](docs/setup.md#7-firebase-hosting)** — 同じ GCP プロジェクトに Firebase を足し、既定のサイトを `firebase hosting:sites:create` で明示的に作り（2026-10-15 以降に作ったプロジェクトでは自動で作られないため）、`.firebaserc` の `default` をプロジェクト ID にします。
 8. **[GitHub Actions](docs/setup.md#8-github-actionscicd)** — デプロイ用の SA と Workload Identity Federation を作り（JSON キーは使いません）、リポジトリ変数を設定します。デプロイに Secrets は使いません（使う Secret は、カバレッジを Codecov へ送るときの `CODECOV_TOKEN` だけです）。
 
    | 変数 | 値 |

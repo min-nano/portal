@@ -1,7 +1,7 @@
 """フォーム定義配信 API（GET /config）のテスト。
 
 mapping.json を単一の情報源として、フロントエンドのフォーム定義
-（旧 GAS 版の MEASUREMENT_GROUPS / VALIDATION 定数に相当）を導出する。
+（計測点の並びとバリデーション）を導出する。
 """
 
 from tests.util import MAPPING, STARTS

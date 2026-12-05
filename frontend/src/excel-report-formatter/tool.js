@@ -23,8 +23,8 @@ export default {
   page: 'page.html', // <div id="app"> の中身
   entry: 'main.js', // 画面の入口
   // トップページのツール一覧に大きく出す絵（SVG。カードの中へそのまま埋め込む）。
-  // 描き方の決まり（48 の升目・currentColor・線の太さ 2.5）は docs/design/platform.md の
-  // 「土台とツール」。この絵は、クリップボードに傾きの角度（傾斜の計測）。
+  // 描き方の決まり（48 の升目・currentColor・線の太さ 2.5）は
+  // docs/design/platform.md。この絵は、クリップボードに傾きの角度（傾斜の計測）。
   icon: 'icon.svg',
   styles: 'tool.css', // このツールにしか出てこない形（見本ページが束ねる）
   // 外部ユーザー（組織外のアカウント）にも使わせるツールは externalUsers: true を
