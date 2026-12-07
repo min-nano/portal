@@ -171,6 +171,43 @@ gcloud run deploy portal-api \
   curl -s "https://$SITE_ID.web.app/api/healthz"   # → {"status":"ok"}
   ```
 
+### 古いコンテナイメージの自動削除（Artifact Registry）
+
+`gcloud run deploy --source` はデプロイのたびに Cloud Build でイメージを作り、Artifact Registry のリポジトリ `cloud-run-source-deploy`（`--source` を使った初回デプロイで自動的にできる）へ積みます。本番は `main` への push ごと、プレビューは PR への push ごとに 1 つずつ増え、**放っておくと消えないので保存料金が増え続けます**（無料枠は 0.5 GB まで）。Artifact Registry は中身の同じ層を 1 つにまとめて保存しますが、Cloud Build は既定ではキャッシュを使わずに毎回ビルドし直すため、依存パッケージの層も中身（ダイジェスト）が変わり、デプロイのたびに新しく保存されることが多いです。
+
+そこで、リポジトリにクリーンアップポリシーを設定します。ポリシーは [`artifact-registry/cleanup-policy.json`](../artifact-registry/cleanup-policy.json) にあり、内容は次のとおりです。
+
+* イメージ（パッケージ）ごとに **最新の 1 つだけを残す**（Keep が Delete より優先される）
+* それ以外は **作られた日によらずすべて消す**
+
+**設定は本番のデプロイ（`deploy.yml`）が自動で行います。** Cloud Run へのデプロイの後に、毎回この JSON の内容をリポジトリへ当てます（同じ内容なら何も変わりません）。リポジトリの JSON が唯一の情報源なので、手で設定する必要はなく、JSON を変えたら `main` に入れるだけで反映されます。プロジェクトを作り直したときも、最初の `main` への push で同じ設定になります。そのために、デプロイ用 SA にはポリシーを設定する権限（「8. GitHub Actions」のカスタムロール）を付けておきます。
+
+ポリシーを変えるときは、消える対象を前もって dry run で確かめられます（任意）。dry run の間は何も消えません。
+
+1. dry run の結果は Cloud Logging のデータアクセス監査ログにしか出ないため、先に Google Cloud コンソールの「IAM と管理」→「監査ログ」で **Artifact Registry API** の **データ書き込み** を有効にします（有効にしないと、dry run を設定しても結果をどこにも確かめられません）。
+2. 変えた JSON を、手で dry run として設定します。
+   ```bash
+   gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+     --location "$REGION" --project "$PROJECT_ID" \
+     --policy artifact-registry/cleanup-policy.json --dry-run
+   ```
+3. **1 日以上待ってから** 結果を見ます。ポリシーは Artifact Registry の裏で定期的に（反映まで約 1 日）実行されるため、設定直後に見ても何も出ません。消える予定のバージョンは、`validateOnly` が真の `BatchDeleteVersions` として記録されます。
+   ```bash
+   gcloud logging read \
+     "protoPayload.serviceName=\"artifactregistry.googleapis.com\" AND protoPayload.request.parent=\"projects/$PROJECT_ID/locations/$REGION/repositories/cloud-run-source-deploy/packages/-\" AND protoPayload.request.validateOnly=true" \
+     --project "$PROJECT_ID" --freshness 2d
+   ```
+4. 問題なければ JSON の変更を `main` に入れます。デプロイが `--no-dry-run` で設定し直すので、dry run は自動で解除されます（dry run の間に `main` へ push があった場合も、その時点で本番適用に戻ります。確かめ終えるまでは `main` への push を控えてください）。
+
+* トラフィックを受けているリビジョンは、Cloud Run がデプロイ時に作ったイメージのコピーで動くため（Cloud Run はそのコピーを、リビジョンがトラフィックを受けている間は保持する）、レジストリからイメージが消えても動いているサービスには影響しません。
+* 「最新」は **イメージを作った順** で決まるので、今動いているリビジョンのイメージとは限りません。イメージはデプロイの前に作られるため、ビルド後にデプロイが失敗した場合（起動確認の失敗など）は、失敗した方が最新として残り、動いているリビジョンのイメージは消えます（動いている間は上のとおり影響しません）。
+* **ロールバックはトラフィックの切り替えではなく、デプロイし直しで行います。** 一つ前のリビジョンのイメージは残らず、イメージが消えたリビジョンへトラフィックを戻せる保証はありません（Cloud Run の文書はこの場合の挙動を定めていません）。前の状態へ戻すときは、戻したいコミットを `main` に入れて（`git revert` など）CI にデプロイさせてください。
+* 本番のデプロイ（`deploy.yml`）は `concurrency` で同時に 1 つだけ走らせています。並行して走ると、デプロイ中の古い方のイメージが「最新でない」として消され、デプロイが失敗することがあるためです（古いコミットが後から出て本番を巻き戻すことも防げます）。
+* PR プレビューのイメージ（`portal-api-pr-<番号>`）も同じポリシーの対象です。開いたままの PR の古いイメージもこれで片付きます。開いている PR でも最新の 1 つしか残りません。PR を閉じたときは `preview-cleanup.yml` がそのイメージを丸ごと消します（「9. PR プレビュー」）。
+* ポリシーはリポジトリ単位で効きます。同じプロジェクト・リージョンで、ほかのサービスも `--source` でデプロイしている場合は、そのイメージも同じ規則で消えます。
+* ポリシーによる削除は Artifact Registry 側で定期的に非同期で行われるため、設定してすぐには容量が減りません（反映まで約 1 日）。
+* ポリシーの設定には `artifactregistry.repositories.update` 権限が要ります。デプロイ用 SA の `roles/artifactregistry.repoAdmin` にはこの権限が無く、`roles/artifactregistry.admin` ではリポジトリの削除や IAM の変更までできてしまうため、この権限だけを持つカスタムロールを付けます（「8. GitHub Actions」）。
+
 ### ランタイム環境変数の出どころ
 
 バックエンドの環境変数は **本番・プレビューとも GitHub のリポジトリ変数を唯一の情報源** とし、デプロイのたびにワークフローが `--set-env-vars` で渡します（`deploy.yml` / `preview.yml`）。GCP 側に手で設定して覚えさせておく値はありません。
@@ -286,6 +323,16 @@ done
 gcloud iam service-accounts add-iam-policy-binding "portal-api@$PROJECT_ID.iam.gserviceaccount.com" \
   --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser --project "$PROJECT_ID"
 
+# deploy.yml が Artifact Registry のクリーンアップポリシーを設定するための権限。
+# repoAdmin には無く、artifactregistry.admin ではリポジトリの削除や IAM の変更まで
+# できてしまうため、ポリシーの設定に要る権限だけを持つカスタムロールを作って付ける。
+gcloud iam roles create artifactRegistryCleanupPolicySetter --project "$PROJECT_ID" \
+  --title "Artifact Registry cleanup policy setter" \
+  --permissions artifactregistry.repositories.get,artifactregistry.repositories.update
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$DEPLOY_SA" \
+  --role "projects/$PROJECT_ID/roles/artifactRegistryCleanupPolicySetter" --condition=None
+
 # ソースデプロイのビルドは Compute デフォルト SA として実行されるため、
 # deployer にはビルド SA を使う権限（actAs）も必要
 gcloud iam service-accounts add-iam-policy-binding \
@@ -332,7 +379,11 @@ PR を開く・push するたびに、その PR 専用の **プレビュー環�
 
 順序に意味があります。Hosting のリライト先サービスはチャンネルのデプロイ時点で存在している必要があるため、Cloud Run が先です。プレビュー URL のハッシュ部分はデプロイするまで分かりませんが、`https://<サイトID>--pr-<番号>-*.web.app` というパターンは PR 番号だけから決まるので、その PR のチャンネルだけに絞った `CLERK_AUTHORIZED_PARTIES` を先に設定できます。
 
-PR クローズ時は `preview-cleanup.yml` が、チャンネル・Cloud Run サービス・そのサービスのコンテナイメージ・`preview-channels/pr-<番号>` 配下の Firestore データをまとめて削除します。
+PR クローズ時は `preview-cleanup.yml` が、チャンネル・Cloud Run サービス・そのサービスのコンテナイメージ・`preview-channels/pr-<番号>` 配下の Firestore データをまとめて削除します。開いている間に push ごとに増えるイメージは、Artifact Registry のクリーンアップポリシーが最新の 1 つを残して片付けます（「[古いコンテナイメージの自動削除](#古いコンテナイメージの自動削除artifact-registry)」）。
+
+トリガーは `pull_request` ではなく **`pull_request_target`** です。`pull_request` は PR のマージ用の ref の上で走るため、**競合のある PR ではワークフローが起動しません**。そのため、競合したまま閉じた PR（新しい版に置き換わった Dependabot の PR など）のプレビュー環境が片付かずに残っていました。`pull_request_target` はベースブランチの上で走るので、競合があっても起動します。このトリガーはリポジトリの権限で走るため、PR 側のコードは一切チェックアウト・実行せず、イベントからは PR 番号だけを使います。
+
+起動しなかった過去の PR の分など、残ってしまった環境は、Actions の「Preview cleanup」を **Run workflow** から PR 番号を指定して手で実行すれば片付きます（閉じた PR だけに使ってください。開いている PR に使うと、そのプレビューが消えます。次の push で作り直されます）。
 
 削除は **「もともと無い」と「消せなかった」を区別** します。既に失効・削除済みのものは正常として続行し、権限不足などで消せなかった場合はジョブを失敗させます。前者を正常扱いにしたことでワークフローは冪等になっているので、失敗した場合は原因を直して再実行すれば残りが片付きます（既に消えた分は素通りします）。
 

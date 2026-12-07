@@ -5,6 +5,17 @@ on:
     branches:
       - main
 
+# 本番のデプロイは同時に 1 つだけ走らせる。続けて push したときに 2 つが並行すると、
+# 古いコミットのデプロイが後から終わって本番を巻き戻すことがあり、また Artifact
+# Registry のクリーンアップポリシー（最新のイメージだけを残す。このワークフローが
+# 設定する。docs/setup.md）が、
+# デプロイ中の古い方のイメージを消してしまうことがある。走っているデプロイは途中で
+# 打ち切らず（cancel-in-progress: false）、終わってから次を始める。待っている間に
+# さらに push されたら、GitHub は待っている古い方を取り消し、最新だけを走らせる。
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
 jobs:
   deploy-backend:
     name: Cloud Run (portal-api)
@@ -120,6 +131,23 @@ jobs:
             --project '${{ vars.PROJECT_ID }}' \
             --service-account '${{ vars.RUNTIME_SA_EMAIL }}' \
             --set-env-vars "$RUN_ENV_VARS" \
+            --quiet
+      - name: Apply the Artifact Registry cleanup policy
+        # ソースデプロイのイメージが溜まり続けないよう、リポジトリの
+        # クリーンアップポリシーを artifact-registry/cleanup-policy.json の内容に
+        # 毎回そろえる（docs/setup.md「古いコンテナイメージの自動削除」）。
+        # 手で設定すると、JSON を変えたときの設定し直しや、プロジェクトを
+        # 作り直したときの設定を忘れうるため、リポジトリの JSON を唯一の
+        # 情報源にしてデプロイのたびに当てる（同じ内容なら何も変わらない）。
+        # リポジトリはソースデプロイで作られるので、デプロイの後に行う。
+        # --no-dry-run を明示するのは、手で dry run にしてあっても本番適用に
+        # 戻すため（JSON に入っている規則がそのまま効いている状態を保つ）。
+        run: |
+          gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+            --location asia-northeast1 \
+            --project '${{ vars.PROJECT_ID }}' \
+            --policy artifact-registry/cleanup-policy.json \
+            --no-dry-run \
             --quiet
 
   deploy-frontend:

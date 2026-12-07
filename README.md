@@ -69,6 +69,8 @@ Firebase Hosting  ──  /api/** リライト  ──▶  Cloud Run (portal-api
      --project "$PROJECT_ID" --service-account "portal-api@$PROJECT_ID.iam.gserviceaccount.com" \
      --no-invoker-iam-check
    ```
+
+   デプロイのたびに積まれるコンテナイメージが溜まり続けないよう、Artifact Registry のクリーンアップポリシー（[`artifact-registry/cleanup-policy.json`](artifact-registry/cleanup-policy.json)）は本番のデプロイが毎回自動で設定します（手での設定は不要。[詳細](docs/setup.md#古いコンテナイメージの自動削除artifact-registry)）。
 7. **[Firebase Hosting](docs/setup.md#7-firebase-hosting)** — 同じ GCP プロジェクトに Firebase を足し、既定のサイトを `firebase hosting:sites:create` で明示的に作り（2026-10-15 以降に作ったプロジェクトでは自動で作られないため）、`.firebaserc` の `default` をプロジェクト ID にします。
 8. **[GitHub Actions](docs/setup.md#8-github-actionscicd)** — デプロイ用の SA と Workload Identity Federation を作り（JSON キーは使いません）、リポジトリ変数を設定します。デプロイに Secrets は使いません（使う Secret は、カバレッジを Codecov へ送るときの `CODECOV_TOKEN` だけです）。
 
