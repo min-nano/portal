@@ -173,29 +173,41 @@ gcloud run deploy portal-api \
 
 ### 古いコンテナイメージの自動削除（Artifact Registry）
 
-`gcloud run deploy --source` はデプロイのたびに Cloud Build でイメージを作り、Artifact Registry のリポジトリ `cloud-run-source-deploy`（`--source` を使った初回デプロイで自動的にできる）へ積みます。本番は `main` への push ごと、プレビューは PR への push ごとに 1 つずつ増え、**放っておくと消えないので保存料金が増え続けます**（無料枠は 0.5 GB まで）。Cloud Build は既定では前回の層を再利用しないため、依存パッケージの層も毎回新しく保存されます。
+`gcloud run deploy --source` はデプロイのたびに Cloud Build でイメージを作り、Artifact Registry のリポジトリ `cloud-run-source-deploy`（`--source` を使った初回デプロイで自動的にできる）へ積みます。本番は `main` への push ごと、プレビューは PR への push ごとに 1 つずつ増え、**放っておくと消えないので保存料金が増え続けます**（無料枠は 0.5 GB まで）。Artifact Registry は中身の同じ層を 1 つにまとめて保存しますが、Cloud Build は既定ではキャッシュを使わずに毎回ビルドし直すため、依存パッケージの層も中身（ダイジェスト）が変わり、デプロイのたびに新しく保存されることが多いです。
 
 そこで、上の初回デプロイでリポジトリができたら、一度だけクリーンアップポリシーを設定します。ポリシーは [`artifact-registry/cleanup-policy.json`](../artifact-registry/cleanup-policy.json) にあり、内容は次のとおりです。
 
 * イメージ（パッケージ）ごとに **新しい 3 つは必ず残す**（Keep が Delete より優先される）
 * それ以外で **作られてから 7 日を過ぎたものは消す**
 
-```bash
-# まず dry run で設定し、消える対象を確かめる（dry run の間は何も消えない）
-gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
-  --location "$REGION" --project "$PROJECT_ID" \
-  --policy artifact-registry/cleanup-policy.json --dry-run
+まず dry run で設定し、消える対象を確かめます（dry run の間は何も消えません）。
 
-# 問題なければ本番適用（同じコマンドを --no-dry-run で）
-gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
-  --location "$REGION" --project "$PROJECT_ID" \
-  --policy artifact-registry/cleanup-policy.json --no-dry-run
-```
+1. dry run の結果は Cloud Logging のデータアクセス監査ログにしか出ないため、先に Google Cloud コンソールの「IAM と管理」→「監査ログ」で **Artifact Registry API** の **データ書き込み** を有効にします（有効にしないと、dry run を設定しても結果をどこにも確かめられません）。
+2. dry run でポリシーを設定します。
+   ```bash
+   gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+     --location "$REGION" --project "$PROJECT_ID" \
+     --policy artifact-registry/cleanup-policy.json --dry-run
+   ```
+3. **1 日以上待ってから** 結果を見ます。ポリシーは Artifact Registry の裏で定期的に（反映まで約 1 日）実行されるため、設定直後に見ても何も出ません。消える予定のバージョンは、`validateOnly` が真の `BatchDeleteVersions` として記録されます。
+   ```bash
+   gcloud logging read \
+     "protoPayload.serviceName=\"artifactregistry.googleapis.com\" AND protoPayload.request.parent=\"projects/$PROJECT_ID/locations/$REGION/repositories/cloud-run-source-deploy/packages/-\" AND protoPayload.request.validateOnly=true" \
+     --project "$PROJECT_ID" --freshness 2d
+   ```
+4. 消える対象に問題がなければ、同じコマンドを `--no-dry-run` で実行して本番適用します。
+   ```bash
+   gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+     --location "$REGION" --project "$PROJECT_ID" \
+     --policy artifact-registry/cleanup-policy.json --no-dry-run
+   ```
 
-* 稼働中のリビジョンのイメージは常に新しい 3 つに入るので、動いているサービスには影響しません。その代わり、**消えたイメージを使う古いリビジョンへはロールバックできなくなります**（戻せるのは、今のものを含む新しい 3 つと、7 日以内に作られたものだけです）。
+* トラフィックを受けているリビジョンは、Cloud Run がデプロイ時に作ったイメージのコピーで動くため（Cloud Run はそのコピーを、リビジョンがトラフィックを受けている間は保持する）、レジストリからイメージが消えても動いているサービスには影響しません。
+* ただし「新しい 3 つ」は **イメージを作った順** に数えるので、今動いているリビジョンのイメージが入るとは限りません。イメージはデプロイの前に作られるため、ビルド後にデプロイが失敗した場合（起動確認の失敗など）もイメージは 1 つ増えます。また、古いリビジョンへトラフィックを戻した場合、そのイメージは新しい 3 つから外れたままです。こうしたイメージも、7 日を過ぎれば消えます（動いている間は上のとおり影響しませんが、トラフィックを外した後でそのリビジョンへ戻せるとは限らなくなります。次の項目）。
+* トラフィックを受けていないリビジョンへ戻す場合、そのイメージがレジストリから消えていると戻せる保証はありません（Cloud Run の文書はこの場合の挙動を定めていません）。確実に戻せるのは、レジストリにイメージが残っているもの — 新しい 3 つと、7 日以内に作られたもの — だけです。それより古い状態へ戻すときは、戻したいコミットから `gcloud run deploy --source` で作り直してください。
 * PR プレビューのイメージ（`portal-api-pr-<番号>`）も同じポリシーの対象です。開いたままの PR の古いイメージもこれで片付きます。PR を閉じたときは `preview-cleanup.yml` がそのイメージを丸ごと消します（「9. PR プレビュー」）。
 * ポリシーはリポジトリ単位で効きます。同じプロジェクト・リージョンで、ほかのサービスも `--source` でデプロイしている場合は、そのイメージも同じ規則で消えます。
-* ポリシーによる削除は Artifact Registry 側で定期的に非同期で行われるため、設定してすぐには容量が減りません。
+* ポリシーによる削除は Artifact Registry 側で定期的に非同期で行われるため、設定してすぐには容量が減りません（反映まで約 1 日）。
 * ポリシーの設定には `artifactregistry.repositories.update` 権限（`roles/artifactregistry.admin` など）が要ります。CI のデプロイ用 SA（`roles/artifactregistry.repoAdmin`）にはこの権限が無く、また一度設定すれば変わらないものなので、ワークフローからは設定せず、ここで手で行います。ポリシーの JSON を変えたときも、同じコマンドで設定し直してください。
 
 ### ランタイム環境変数の出どころ
