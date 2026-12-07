@@ -5,6 +5,16 @@ on:
     branches:
       - main
 
+# 本番のデプロイは同時に 1 つだけ走らせる。続けて push したときに 2 つが並行すると、
+# 古いコミットのデプロイが後から終わって本番を巻き戻すことがあり、また Artifact
+# Registry のクリーンアップポリシー（最新のイメージだけを残す。docs/setup.md）が、
+# デプロイ中の古い方のイメージを消してしまうことがある。走っているデプロイは途中で
+# 打ち切らず（cancel-in-progress: false）、終わってから次を始める。待っている間に
+# さらに push されたら、GitHub は待っている古い方を取り消し、最新だけを走らせる。
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
 jobs:
   deploy-backend:
     name: Cloud Run (portal-api)

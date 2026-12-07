@@ -23,14 +23,35 @@ name: Preview cleanup
 # 「もともと無い」を正常扱いにしたことで、このワークフローは冪等になった。
 # 途中のステップで失敗しても、原因を直して再実行すれば残りが片付く
 # （既に消えた分は正常として素通りする）。
+#
+# トリガーは pull_request ではなく pull_request_target にしている。pull_request は
+# PR のマージ用の ref（refs/pull/<番号>/merge）の上で走るため、競合のある PR では
+# マージ用の ref が作られず、ワークフローがそもそも起動しない。競合したまま
+# 閉じた PR（古くなった Dependabot の PR など）の環境が片付かずに残っていたのは
+# このため。pull_request_target はベースブランチの上で走るので、競合があっても
+# 起動する。
+#
+# pull_request_target は PR の作者によらずリポジトリの権限で走るため、PR 側の
+# コードを実行してはいけない。このワークフローは PR のコードをチェックアウト
+# せず（actions/checkout は既定でベースブランチを取る）、イベントから読むのは
+# PR 番号（数値）だけなので、PR の中身が処理に入り込む余地はない。
+#
+# workflow_dispatch は、起動しなかった過去の PR の分を後から手で片付けるため
+# （Actions の画面から PR 番号を指定して実行する）。
 
 on:
-  pull_request:
+  pull_request_target:
     types: [closed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 片付ける PR の番号
+        required: true
+        type: number
 
 # preview.yml と同じグループ。PR クローズ時に、まだ走っているデプロイを打ち切る。
 concurrency:
-  group: preview-${{ github.event.pull_request.number }}
+  group: preview-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
@@ -41,8 +62,16 @@ jobs:
       contents: read
       id-token: write
     env:
-      PR: ${{ github.event.pull_request.number }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
     steps:
+      - name: Check the PR number
+        # 削除対象の名前はすべて PR 番号から組み立てるため、番号でなければ
+        # 何も消さずに止める（手動実行で空や不正な値が渡った場合の備え）。
+        run: |
+          if ! [[ "$PR" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::PR 番号が正しくありません: '$PR'"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false

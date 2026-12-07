@@ -2,7 +2,7 @@
 
 ポリシーは CI からではなく手で gcloud に渡すため（docs/setup.md）、壊れていても
 適用するまで気付けない。テストを走らせる場所がここしか無いのでここに置き、
-JSON として読めることと、文書に書いた規則（新しい 3 つは残す・7 日を過ぎたら消す）の
+JSON として読めることと、文書に書いた規則（イメージごとに最新の 1 つだけを残し、ほかはすべて消す）の
 形になっていることを確かめる。
 """
 
@@ -34,7 +34,7 @@ def test_policy_is_a_list_of_named_rules():
         assert p["action"]["type"] in ("Keep", "Delete")
 
 
-def test_keeps_most_recent_versions():
+def test_keeps_only_the_latest_version():
     keeps = _by_action(_load(), "Keep")
     assert len(keeps) == 1
     keep = keeps[0]
@@ -42,10 +42,11 @@ def test_keeps_most_recent_versions():
     assert "condition" not in keep
     # 全パッケージ（本番・プレビュー）に効かせるため、接頭辞で絞らない
     assert "packageNamePrefixes" not in keep["mostRecentVersions"]
-    assert keep["mostRecentVersions"]["keepCount"] == 3
+    assert keep["mostRecentVersions"]["keepCount"] == 1
 
 
-def test_deletes_versions_older_than_7_days():
+def test_deletes_every_other_version():
     deletes = _by_action(_load(), "Delete")
     assert len(deletes) == 1
-    assert deletes[0]["condition"] == {"olderThan": "7d"}
+    # タグの有無・作られた日によらず、Keep に当たらないものはすべて消す
+    assert deletes[0]["condition"] == {"tagState": "any"}

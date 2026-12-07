@@ -1,12 +1,12 @@
 [
   {
-    "name": "keep-recent-versions",
+    "name": "keep-latest-version",
     "action": { "type": "Keep" },
-    "mostRecentVersions": { "keepCount": 3 }
+    "mostRecentVersions": { "keepCount": 1 }
   },
   {
-    "name": "delete-older-than-7d",
+    "name": "delete-all-other-versions",
     "action": { "type": "Delete" },
-    "condition": { "olderThan": "7d" }
+    "condition": { "tagState": "any" }
   }
 ]
