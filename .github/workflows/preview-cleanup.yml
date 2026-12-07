@@ -24,24 +24,27 @@ name: Preview cleanup
 # 途中のステップで失敗しても、原因を直して再実行すれば残りが片付く
 # （既に消えた分は正常として素通りする）。
 #
-# トリガーは pull_request ではなく pull_request_target にしている。pull_request は
-# PR のマージ用の ref（refs/pull/<番号>/merge）の上で走るため、競合のある PR では
-# マージ用の ref が作られず、ワークフローがそもそも起動しない。競合したまま
-# 閉じた PR（古くなった Dependabot の PR など）の環境が片付かずに残っていたのは
-# このため。pull_request_target はベースブランチの上で走るので、競合があっても
-# 起動する。
+# 起動のきっかけは 3 つある。
 #
-# pull_request_target は PR の作者によらずリポジトリの権限で走るため、PR 側の
-# コードを実行してはいけない。このワークフローは PR のコードをチェックアウト
-# せず（actions/checkout は既定でベースブランチを取る）、イベントから読むのは
-# PR 番号（数値）だけなので、PR の中身が処理に入り込む余地はない。
+#   pull_request（closed）: 通常の経路。PR を閉じたときにその PR の分を消す。
+#   schedule（毎日）       : 取りこぼしの回収。下を参照。
+#   workflow_dispatch      : PR 番号を指定して手で片付ける。
 #
-# workflow_dispatch は、起動しなかった過去の PR の分を後から手で片付けるため
-# （Actions の画面から PR 番号を指定して実行する）。
+# pull_request は PR のマージ用の ref（refs/pull/<番号>/merge）の上で走るため、
+# 競合のある PR ではマージ用の ref が作られず、ワークフローがそもそも起動しない。
+# 競合したまま閉じた PR（古くなった Dependabot の PR など）の環境が片付かずに
+# 残っていたのはこのため。ベースブランチの上で走る pull_request_target なら
+# 競合があっても起動するが、公開リポジトリでは GitHub が既定で禁じている
+# （PR の作者によらずリポジトリの権限で走るため）。この制限を緩めず、代わりに
+# 毎日の回収で拾う: プレビューの Cloud Run サービスとイメージ
+# （portal-api-pr-<番号>）を一覧し、その PR が閉じていれば消す。開いている PR の
+# 環境には触れない。
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
+  schedule:
+    - cron: '17 18 * * *'   # 毎日 03:17（日本時間）
   workflow_dispatch:
     inputs:
       pr:
@@ -49,20 +52,83 @@ on:
         required: true
         type: number
 
-# preview.yml と同じグループ。PR クローズ時に、まだ走っているデプロイを打ち切る。
-concurrency:
-  group: preview-${{ github.event.pull_request.number || inputs.pr }}
-  cancel-in-progress: true
-
 jobs:
-  cleanup-preview:
-    name: Delete preview environment
+  find-targets:
+    name: Find previews to delete
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+      pull-requests: read
+    outputs:
+      prs: ${{ steps.targets.outputs.prs }}
+    steps:
+      - name: Use the PR of this event
+        # PR のクローズと手での実行は、対象の PR が決まっている。
+        if: github.event_name != 'schedule'
+        id: given
+        env:
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: echo "prs=[\"$PR\"]" >> "$GITHUB_OUTPUT"
+      - id: auth
+        if: github.event_name == 'schedule'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: '${{ vars.WIF_PROVIDER }}'
+          service_account: '${{ vars.SA_EMAIL }}'
+      - name: Set up Cloud SDK
+        if: github.event_name == 'schedule'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+      - name: Find previews of closed PRs
+        # 残っている環境の手がかりは Cloud Run サービスとイメージの名前。
+        # Hosting チャンネルは 7 日で自動失効するので探さない。Firestore の
+        # データはサービスかイメージと一緒に残るため、これで同時に拾える。
+        if: github.event_name == 'schedule'
+        id: found
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT_ID: '${{ vars.PROJECT_ID }}'
+        run: |
+          set -o pipefail
+          {
+            gcloud run services list --region asia-northeast1 --project "$PROJECT_ID" \
+              --format='value(metadata.name)'
+            gcloud artifacts packages list --repository cloud-run-source-deploy \
+              --location asia-northeast1 --project "$PROJECT_ID" --format='value(name)'
+          } | sed 's#.*/##' | sed -n 's/^portal-api-pr-\([1-9][0-9]*\)$/\1/p' | sort -un > found.txt
+          closed=()
+          while read -r n; do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$n" --jq .state)"
+            echo "PR #$n: $state"
+            if [ "$state" = closed ]; then
+              closed+=("\"$n\"")
+            fi
+          done < found.txt
+          echo "prs=[$(IFS=,; echo "${closed[*]}")]" >> "$GITHUB_OUTPUT"
+      - id: targets
+        env:
+          GIVEN: ${{ steps.given.outputs.prs }}
+          FOUND: ${{ steps.found.outputs.prs }}
+        run: echo "prs=${GIVEN:-$FOUND}" >> "$GITHUB_OUTPUT"
+
+  cleanup-preview:
+    name: Delete preview environment (PR ${{ matrix.pr }})
+    needs: find-targets
+    if: needs.find-targets.outputs.prs != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.find-targets.outputs.prs) }}
+    # preview.yml と同じグループ。PR クローズ時に、まだ走っているデプロイを打ち切る。
+    concurrency:
+      group: preview-${{ matrix.pr }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      id-token: write
     env:
-      PR: ${{ github.event.pull_request.number || inputs.pr }}
+      PR: ${{ matrix.pr }}
     steps:
       - name: Check the PR number
         # 削除対象の名前はすべて PR 番号から組み立てるため、番号でなければ
