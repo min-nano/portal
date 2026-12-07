@@ -1,0 +1,12 @@
+[
+  {
+    "name": "keep-recent-versions",
+    "action": { "type": "Keep" },
+    "mostRecentVersions": { "keepCount": 3 }
+  },
+  {
+    "name": "delete-older-than-7d",
+    "action": { "type": "Delete" },
+    "condition": { "olderThan": "7d" }
+  }
+]

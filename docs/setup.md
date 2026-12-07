@@ -171,6 +171,33 @@ gcloud run deploy portal-api \
   curl -s "https://$SITE_ID.web.app/api/healthz"   # → {"status":"ok"}
   ```
 
+### 古いコンテナイメージの自動削除（Artifact Registry）
+
+`gcloud run deploy --source` はデプロイのたびに Cloud Build でイメージを作り、Artifact Registry のリポジトリ `cloud-run-source-deploy`（`--source` を使った初回デプロイで自動的にできる）へ積みます。本番は `main` への push ごと、プレビューは PR への push ごとに 1 つずつ増え、**放っておくと消えないので保存料金が増え続けます**（無料枠は 0.5 GB まで）。Cloud Build は既定では前回の層を再利用しないため、依存パッケージの層も毎回新しく保存されます。
+
+そこで、上の初回デプロイでリポジトリができたら、一度だけクリーンアップポリシーを設定します。ポリシーは [`artifact-registry/cleanup-policy.json`](../artifact-registry/cleanup-policy.json) にあり、内容は次のとおりです。
+
+* イメージ（パッケージ）ごとに **新しい 3 つは必ず残す**（Keep が Delete より優先される）
+* それ以外で **作られてから 7 日を過ぎたものは消す**
+
+```bash
+# まず dry run で設定し、消える対象を確かめる（dry run の間は何も消えない）
+gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+  --location "$REGION" --project "$PROJECT_ID" \
+  --policy artifact-registry/cleanup-policy.json --dry-run
+
+# 問題なければ本番適用（同じコマンドを --no-dry-run で）
+gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+  --location "$REGION" --project "$PROJECT_ID" \
+  --policy artifact-registry/cleanup-policy.json --no-dry-run
+```
+
+* 稼働中のリビジョンのイメージは常に新しい 3 つに入るので、動いているサービスには影響しません。その代わり、**消えたイメージを使う古いリビジョンへはロールバックできなくなります**（戻せるのは、今のものを含む新しい 3 つと、7 日以内に作られたものだけです）。
+* PR プレビューのイメージ（`portal-api-pr-<番号>`）も同じポリシーの対象です。開いたままの PR の古いイメージもこれで片付きます。PR を閉じたときは `preview-cleanup.yml` がそのイメージを丸ごと消します（「9. PR プレビュー」）。
+* ポリシーはリポジトリ単位で効きます。同じプロジェクト・リージョンで、ほかのサービスも `--source` でデプロイしている場合は、そのイメージも同じ規則で消えます。
+* ポリシーによる削除は Artifact Registry 側で定期的に非同期で行われるため、設定してすぐには容量が減りません。
+* ポリシーの設定には `artifactregistry.repositories.update` 権限（`roles/artifactregistry.admin` など）が要ります。CI のデプロイ用 SA（`roles/artifactregistry.repoAdmin`）にはこの権限が無く、また一度設定すれば変わらないものなので、ワークフローからは設定せず、ここで手で行います。ポリシーの JSON を変えたときも、同じコマンドで設定し直してください。
+
 ### ランタイム環境変数の出どころ
 
 バックエンドの環境変数は **本番・プレビューとも GitHub のリポジトリ変数を唯一の情報源** とし、デプロイのたびにワークフローが `--set-env-vars` で渡します（`deploy.yml` / `preview.yml`）。GCP 側に手で設定して覚えさせておく値はありません。
@@ -332,7 +359,7 @@ PR を開く・push するたびに、その PR 専用の **プレビュー環�
 
 順序に意味があります。Hosting のリライト先サービスはチャンネルのデプロイ時点で存在している必要があるため、Cloud Run が先です。プレビュー URL のハッシュ部分はデプロイするまで分かりませんが、`https://<サイトID>--pr-<番号>-*.web.app` というパターンは PR 番号だけから決まるので、その PR のチャンネルだけに絞った `CLERK_AUTHORIZED_PARTIES` を先に設定できます。
 
-PR クローズ時は `preview-cleanup.yml` が、チャンネル・Cloud Run サービス・そのサービスのコンテナイメージ・`preview-channels/pr-<番号>` 配下の Firestore データをまとめて削除します。
+PR クローズ時は `preview-cleanup.yml` が、チャンネル・Cloud Run サービス・そのサービスのコンテナイメージ・`preview-channels/pr-<番号>` 配下の Firestore データをまとめて削除します。開いている間に push ごとに増えるイメージは、Artifact Registry のクリーンアップポリシーが古いものから片付けます（「[古いコンテナイメージの自動削除](#古いコンテナイメージの自動削除artifact-registry)」）。
 
 削除は **「もともと無い」と「消せなかった」を区別** します。既に失効・削除済みのものは正常として続行し、権限不足などで消せなかった場合はジョブを失敗させます。前者を正常扱いにしたことでワークフローは冪等になっているので、失敗した場合は原因を直して再実行すれば残りが片付きます（既に消えた分は素通りします）。
 
