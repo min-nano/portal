@@ -175,15 +175,17 @@ gcloud run deploy portal-api \
 
 `gcloud run deploy --source` はデプロイのたびに Cloud Build でイメージを作り、Artifact Registry のリポジトリ `cloud-run-source-deploy`（`--source` を使った初回デプロイで自動的にできる）へ積みます。本番は `main` への push ごと、プレビューは PR への push ごとに 1 つずつ増え、**放っておくと消えないので保存料金が増え続けます**（無料枠は 0.5 GB まで）。Artifact Registry は中身の同じ層を 1 つにまとめて保存しますが、Cloud Build は既定ではキャッシュを使わずに毎回ビルドし直すため、依存パッケージの層も中身（ダイジェスト）が変わり、デプロイのたびに新しく保存されることが多いです。
 
-そこで、上の初回デプロイでリポジトリができたら、一度だけクリーンアップポリシーを設定します。ポリシーは [`artifact-registry/cleanup-policy.json`](../artifact-registry/cleanup-policy.json) にあり、内容は次のとおりです。
+そこで、リポジトリにクリーンアップポリシーを設定します。ポリシーは [`artifact-registry/cleanup-policy.json`](../artifact-registry/cleanup-policy.json) にあり、内容は次のとおりです。
 
 * イメージ（パッケージ）ごとに **最新の 1 つだけを残す**（Keep が Delete より優先される）
 * それ以外は **作られた日によらずすべて消す**
 
-まず dry run で設定し、消える対象を確かめます（dry run の間は何も消えません）。
+**設定は本番のデプロイ（`deploy.yml`）が自動で行います。** Cloud Run へのデプロイの後に、毎回この JSON の内容をリポジトリへ当てます（同じ内容なら何も変わりません）。リポジトリの JSON が唯一の情報源なので、手で設定する必要はなく、JSON を変えたら `main` に入れるだけで反映されます。プロジェクトを作り直したときも、最初の `main` への push で同じ設定になります。そのために、デプロイ用 SA にはポリシーを設定する権限（「8. GitHub Actions」のカスタムロール）を付けておきます。
+
+ポリシーを変えるときは、消える対象を前もって dry run で確かめられます（任意）。dry run の間は何も消えません。
 
 1. dry run の結果は Cloud Logging のデータアクセス監査ログにしか出ないため、先に Google Cloud コンソールの「IAM と管理」→「監査ログ」で **Artifact Registry API** の **データ書き込み** を有効にします（有効にしないと、dry run を設定しても結果をどこにも確かめられません）。
-2. dry run でポリシーを設定します。
+2. 変えた JSON を、手で dry run として設定します。
    ```bash
    gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
      --location "$REGION" --project "$PROJECT_ID" \
@@ -195,12 +197,7 @@ gcloud run deploy portal-api \
      "protoPayload.serviceName=\"artifactregistry.googleapis.com\" AND protoPayload.request.parent=\"projects/$PROJECT_ID/locations/$REGION/repositories/cloud-run-source-deploy/packages/-\" AND protoPayload.request.validateOnly=true" \
      --project "$PROJECT_ID" --freshness 2d
    ```
-4. 消える対象に問題がなければ、同じコマンドを `--no-dry-run` で実行して本番適用します。
-   ```bash
-   gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
-     --location "$REGION" --project "$PROJECT_ID" \
-     --policy artifact-registry/cleanup-policy.json --no-dry-run
-   ```
+4. 問題なければ JSON の変更を `main` に入れます。デプロイが `--no-dry-run` で設定し直すので、dry run は自動で解除されます（dry run の間に `main` へ push があった場合も、その時点で本番適用に戻ります。確かめ終えるまでは `main` への push を控えてください）。
 
 * トラフィックを受けているリビジョンは、Cloud Run がデプロイ時に作ったイメージのコピーで動くため（Cloud Run はそのコピーを、リビジョンがトラフィックを受けている間は保持する）、レジストリからイメージが消えても動いているサービスには影響しません。
 * 「最新」は **イメージを作った順** で決まるので、今動いているリビジョンのイメージとは限りません。イメージはデプロイの前に作られるため、ビルド後にデプロイが失敗した場合（起動確認の失敗など）は、失敗した方が最新として残り、動いているリビジョンのイメージは消えます（動いている間は上のとおり影響しません）。
@@ -209,7 +206,7 @@ gcloud run deploy portal-api \
 * PR プレビューのイメージ（`portal-api-pr-<番号>`）も同じポリシーの対象です。開いたままの PR の古いイメージもこれで片付きます。開いている PR でも最新の 1 つしか残りません。PR を閉じたときは `preview-cleanup.yml` がそのイメージを丸ごと消します（「9. PR プレビュー」）。
 * ポリシーはリポジトリ単位で効きます。同じプロジェクト・リージョンで、ほかのサービスも `--source` でデプロイしている場合は、そのイメージも同じ規則で消えます。
 * ポリシーによる削除は Artifact Registry 側で定期的に非同期で行われるため、設定してすぐには容量が減りません（反映まで約 1 日）。
-* ポリシーの設定には `artifactregistry.repositories.update` 権限（`roles/artifactregistry.admin` など）が要ります。CI のデプロイ用 SA（`roles/artifactregistry.repoAdmin`）にはこの権限が無く、また一度設定すれば変わらないものなので、ワークフローからは設定せず、ここで手で行います。ポリシーの JSON を変えたときも、同じコマンドで設定し直してください。
+* ポリシーの設定には `artifactregistry.repositories.update` 権限が要ります。デプロイ用 SA の `roles/artifactregistry.repoAdmin` にはこの権限が無く、`roles/artifactregistry.admin` ではリポジトリの削除や IAM の変更までできてしまうため、この権限だけを持つカスタムロールを付けます（「8. GitHub Actions」）。
 
 ### ランタイム環境変数の出どころ
 
@@ -325,6 +322,16 @@ for role in roles/run.admin roles/storage.admin roles/cloudbuild.builds.editor \
 done
 gcloud iam service-accounts add-iam-policy-binding "portal-api@$PROJECT_ID.iam.gserviceaccount.com" \
   --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser --project "$PROJECT_ID"
+
+# deploy.yml が Artifact Registry のクリーンアップポリシーを設定するための権限。
+# repoAdmin には無く、artifactregistry.admin ではリポジトリの削除や IAM の変更まで
+# できてしまうため、ポリシーの設定に要る権限だけを持つカスタムロールを作って付ける。
+gcloud iam roles create artifactRegistryCleanupPolicySetter --project "$PROJECT_ID" \
+  --title "Artifact Registry cleanup policy setter" \
+  --permissions artifactregistry.repositories.get,artifactregistry.repositories.update
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$DEPLOY_SA" \
+  --role "projects/$PROJECT_ID/roles/artifactRegistryCleanupPolicySetter" --condition=None
 
 # ソースデプロイのビルドは Compute デフォルト SA として実行されるため、
 # deployer にはビルド SA を使う権限（actAs）も必要
