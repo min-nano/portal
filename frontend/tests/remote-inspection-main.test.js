@@ -297,12 +297,164 @@ describe('Teams 会議', () => {
     expect($('teamsBtn').disabled).toBe(false);
   });
 
-  it('会議 ID とパスコードが届かなければ、予定から写してもらう', async () => {
-    mocks.createMeeting = vi.fn(async () => ({ joinUrl: 'https://j', meetingId: '', passcode: '' }));
-    $('teamsBtn').click();
-    await flush();
-    await flush();
-    expect($('teamsStatus').textContent).toContain('Outlook の予定から写してください');
+  describe('会議 ID とパスコードは、Teams が予定に書き込むのを待って読み直す', () => {
+    const OLD = 'https://teams.microsoft.com/l/meetup-join/x';
+    const MEET = 'https://teams.microsoft.com/meet/123456789012345?p=q';
+    const created = (eventId, meetingId = '') => async () => ({
+      eventId,
+      joinUrl: meetingId ? `https://j/${eventId}` : OLD,
+      meetingId,
+      passcode: meetingId && 'z',
+    });
+    const written = { joinUrl: MEET, meetingId: '123456789012345', passcode: 'Xy7pQ2wE' };
+    const notYet = { joinUrl: OLD, meetingId: '', passcode: '' };
+    const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+    let reads;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      mocks.createMeeting = vi.fn(created('ev/1'));
+      reads = [];
+      answers.reads = [];
+      const api = mocks.api;
+      mocks.api = vi.fn(async (path) => {
+        if (!path.includes('/meeting?')) return api(path);
+        reads.push(path);
+        const next = answers.reads.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('書き込まれたら、リンク・会議 ID・パスコードを入れる', async () => {
+      answers.reads = [notYet, written];
+      $('teamsBtn').click();
+      await tick();
+      expect($('teamsStatus').textContent).toContain('Teams が予定に書き込むのを待っています');
+      expect($('joinUrl').value).toBe(OLD);
+      await tick(10000);
+      expect(reads).toEqual(['/api/tools/remote-inspection-mail/meeting?eventId=ev%2F1']);
+      expect($('meetingId').value).toBe('');
+      await tick(10000);
+      expect($('joinUrl').value).toBe(MEET);
+      expect($('meetingId').value).toBe('123456789012345');
+      expect($('passcode').value).toBe('Xy7pQ2wE');
+      expect($('body').value).toContain('Xy7pQ2wE');
+      expect($('teamsStatus').textContent).toBe(
+        'あなたの予定表に Teams 会議を作り、会議 ID とパスコードを入れました。'
+      );
+      await tick(60000);
+      expect(reads).toHaveLength(2);
+    });
+
+    it('利用者が書き換えた欄は上書きしない', async () => {
+      answers.reads = [written];
+      $('teamsBtn').click();
+      await tick();
+      $('joinUrl').value = 'https://mine';
+      $('meetingId').value = '1';
+      $('passcode').value = 'p';
+      await tick(10000);
+      expect([$('joinUrl').value, $('meetingId').value, $('passcode').value]).toEqual([
+        'https://mine',
+        '1',
+        'p',
+      ]);
+    });
+
+    it('パスコードの無い会議なら、会議 ID だけ入れたと知らせる', async () => {
+      answers.reads = [{ ...written, passcode: '' }];
+      $('teamsBtn').click();
+      await tick();
+      await tick(10000);
+      expect($('meetingId').value).toBe('123456789012345');
+      expect($('teamsStatus').textContent).toContain('パスコードの無い会議です');
+    });
+
+    it('いつまでも書き込まれなければ、予定から写してもらう', async () => {
+      answers.reads = Array.from({ length: 30 }, () => notYet);
+      $('teamsBtn').click();
+      await tick();
+      await tick(30 * 10000);
+      expect(reads).toHaveLength(30);
+      expect($('teamsStatus').textContent).toContain(
+        'まだ届かないので、Outlook の予定から写してください'
+      );
+    });
+
+    it('読めなければ、理由を出して予定から写してもらう', async () => {
+      answers.reads = [new Error('通信が切れました。')];
+      $('teamsBtn').click();
+      await tick();
+      await tick(10000);
+      expect($('teamsStatus').textContent).toContain(
+        'Outlook の予定から写してください（通信が切れました。）'
+      );
+    });
+
+    it('待っている間に別のページを読んだら、読み直しをやめる', async () => {
+      $('teamsBtn').click();
+      await tick();
+      vi.useRealTimers();
+      await choosePage(FIXTURE);
+      vi.useFakeTimers();
+      await tick(30 * 10000);
+      expect(reads).toEqual([]);
+    });
+
+    it('作り直したら、前の会議の読み直しの答え（成功も失敗も）は使わない', async () => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      const pending = () => {
+        const call = {};
+        mocks.api.mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              Object.assign(call, { resolve, reject });
+            })
+        );
+        return call;
+      };
+
+      const success = pending();
+      $('teamsBtn').click();
+      await tick();
+      await tick(10000);
+      mocks.createMeeting = vi.fn(created('ev/2', '9'));
+      $('teamsBtn').click();
+      await tick();
+      success.resolve(written);
+      await tick();
+      expect($('meetingId').value).toBe('9');
+      expect($('teamsStatus').textContent).toBe('あなたの予定表に Teams 会議を作りました。');
+
+      mocks.createMeeting = vi.fn(created('ev/3'));
+      const failure = pending();
+      $('teamsBtn').click();
+      await tick();
+      await tick(10000);
+      mocks.createMeeting = vi.fn(created('ev/4', '4'));
+      $('teamsBtn').click();
+      await tick();
+      failure.reject(new Error('古い失敗'));
+      await tick();
+      expect($('teamsStatus').textContent).toBe('あなたの予定表に Teams 会議を作りました。');
+
+      // 待っている途中で作り直したら、前の待ちは次の読み直しの前にやめる。
+      mocks.createMeeting = vi.fn(created('ev/5'));
+      $('teamsBtn').click();
+      await tick();
+      const before = mocks.api.mock.calls.length;
+      mocks.createMeeting = vi.fn(created('ev/6', '6'));
+      $('teamsBtn').click();
+      await tick();
+      await tick(30 * 10000);
+      expect(mocks.api.mock.calls.length).toBe(before);
+      expect($('teamsStatus').textContent).toBe('あなたの予定表に Teams 会議を作りました。');
+    });
   });
 
   it('作った後にもう一度押したら、作り直すか確かめる', async () => {

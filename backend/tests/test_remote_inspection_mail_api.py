@@ -181,8 +181,13 @@ def graph(monkeypatch):
         calls["create"] = (token, mailbox, event)
         return {"joinUrl": "https://teams.microsoft.com/meet/1?p=x", "webLink": "", "meetingId": "1", "passcode": "x"}
 
+    def read(token, mailbox, event_id):
+        calls["read"] = (token, mailbox, event_id)
+        return {"joinUrl": "https://teams.microsoft.com/meet/1", "meetingId": "1", "passcode": "pw"}
+
     monkeypatch.setattr(microsoft_graph, "app_token", app_token)
     monkeypatch.setattr(microsoft_graph, "create_teams_meeting", create)
+    monkeypatch.setattr(microsoft_graph, "read_teams_meeting", read)
     return calls
 
 
@@ -250,6 +255,46 @@ def test_meeting_is_for_staff_only(external_client, drive, graph):
     drive.settings[TOOL] = {"microsoft_client_id": CLIENT_ID, "microsoft_tenant": "example.com"}
 
     resp = external_client.post(f"{URL}/meeting", json=MEETING)
+
+    assert resp.status_code == 403
+    assert graph == {}
+
+
+def test_meeting_is_read_again_from_the_signed_in_users_calendar(client, drive, graph):
+    drive.settings[TOOL] = {"microsoft_client_id": CLIENT_ID, "microsoft_tenant": "example.com"}
+
+    resp = client.get(f"{URL}/meeting", params={"eventId": "AAk/ev="})
+
+    assert resp.status_code == 200
+    assert resp.json()["passcode"] == "pw"
+    assert graph["read"] == ("app-token", TEST_EMAIL, "AAk/ev=")
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [({}, "予定の ID がありません"), ({"eventId": "x" * 513}, "予定の ID が長すぎます")],
+)
+def test_reading_a_meeting_needs_an_event_id(client, drive, graph, params, message):
+    drive.settings[TOOL] = {"microsoft_client_id": CLIENT_ID, "microsoft_tenant": "example.com"}
+
+    resp = client.get(f"{URL}/meeting", params=params)
+
+    assert resp.status_code == 400
+    assert message in resp.json()["error"]
+    assert graph == {}
+
+
+def test_reading_a_meeting_needs_the_microsoft_settings(client, drive, graph):
+    resp = client.get(f"{URL}/meeting", params={"eventId": "ev"})
+
+    assert resp.status_code == 409
+    assert graph == {}
+
+
+def test_reading_a_meeting_is_for_staff_only(external_client, drive, graph):
+    drive.settings[TOOL] = {"microsoft_client_id": CLIENT_ID, "microsoft_tenant": "example.com"}
+
+    resp = external_client.get(f"{URL}/meeting", params={"eventId": "ev"})
 
     assert resp.status_code == 403
     assert graph == {}

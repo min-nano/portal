@@ -6,7 +6,7 @@
   - Teams 会議の予定を作る                        … サーバーが Microsoft Graph をアプリの権限で
   - メールの作成画面を開く                        … 画面（mailto: のリンク）
 
-サーバーが持つのは、全員共通の 3 つの設定と、それを読む口と、会議を作る口。
+サーバーが持つのは、全員共通の 3 つの設定と、それを読む口と、会議を作って読み直す口。
 
   - 案内文の雛形: Drive の Google ドキュメント（「フォルダ + ファイル名」で覚える）。
     文面は社外秘なので、公開リポジトリには置かない。読むのはいつも実行ユーザー
@@ -23,7 +23,7 @@
 import re
 from datetime import datetime
 
-from fastapi import Depends, Request
+from fastapi import Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
@@ -196,6 +196,7 @@ def get_federation(user: User = Depends(require_internal_user)):
 _DATETIME = "%Y-%m-%dT%H:%M:%S"
 _MAX_SUBJECT = 255
 _MAX_BODY = 10000
+_MAX_EVENT_ID = 512
 
 
 def _event_time(value, name: str) -> datetime:
@@ -203,6 +204,15 @@ def _event_time(value, name: str) -> datetime:
         return datetime.strptime(str(value or ""), _DATETIME)
     except ValueError:
         raise ToolError(f"{name}の日時の形が違います。") from None
+
+
+def _microsoft_settings() -> dict:
+    settings = _microsoft(portal_sdk.get_settings(TOOL_ID))
+    if not (settings["clientId"] and settings["tenant"]):
+        raise ToolError(
+            "Microsoft の設定がまだありません（画面の「Microsoft の設定」）。", 409
+        )
+    return settings
 
 
 @router.post("/meeting")
@@ -221,12 +231,7 @@ async def create_meeting(request: Request, user: User = Depends(require_internal
     if end <= start:
         raise ToolError("終了は開始より後にしてください。")
     transaction_id = str(body.get("transactionId") or "")[:64]
-
-    settings = _microsoft(portal_sdk.get_settings(TOOL_ID))
-    if not (settings["clientId"] and settings["tenant"]):
-        raise ToolError(
-            "Microsoft の設定がまだありません（画面の「Microsoft の設定」）。", 409
-        )
+    settings = _microsoft_settings()
 
     def run():
         token = microsoft_graph.app_token(settings["clientId"], settings["tenant"])
@@ -239,6 +244,29 @@ async def create_meeting(request: Request, user: User = Depends(require_internal
             end=end.strftime(_DATETIME),
             transaction_id=transaction_id,
         )
+
+    return await run_in_threadpool(run)
+
+
+@router.get("/meeting")
+async def read_meeting(
+    event_id: str = Query("", alias="eventId"), user: User = Depends(require_internal_user)
+):
+    """作った予定を読み直し、会議のリンク・会議 ID・パスコードを返す。
+
+    Teams は会議 ID とパスコードを、予定を作ってから 1〜2 分後に本文へ書き込むので、
+    画面がしばらく繰り返し呼ぶ。読むのはいつもサインインした本人の予定表なので、
+    ほかの人の予定は読めない。
+    """
+    if not event_id:
+        raise ToolError("予定の ID がありません。")
+    if len(event_id) > _MAX_EVENT_ID:
+        raise ToolError("予定の ID が長すぎます。")
+    settings = _microsoft_settings()
+
+    def run():
+        token = microsoft_graph.app_token(settings["clientId"], settings["tenant"])
+        return microsoft_graph.read_teams_meeting(token, user.email, event_id)
 
     return await run_in_threadpool(run)
 

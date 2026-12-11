@@ -17,10 +17,12 @@ client_assertion にして、クライアント資格情報フローでアプリ
 """
 
 import base64
+import html
 import json
+import re
 import threading
 import time
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import quote
 
 import google.auth.exceptions
 import requests
@@ -152,13 +154,14 @@ def _graph(
     body: dict | None = None,
     *,
     created: bool = False,
+    headers: dict | None = None,
 ) -> dict:
     """Graph を呼ぶ。created は、予定をもう作った後の呼び出しか（失敗の伝え方が変わる）。"""
     try:
         resp = requests.request(
             method,
             f"{GRAPH}{path}",
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {token}", **(headers or {})},
             json=body,
             timeout=_TIMEOUT,
         )
@@ -195,15 +198,56 @@ def _graph(
     )
 
 
-def meeting_from_join_url(url: str) -> dict | None:
-    """新しい形の会議リンク（https://teams.microsoft.com/meet/<会議ID>?p=<パスコード>）
-    から、会議 ID とパスコードを読む。古い形のリンクなら None。"""
-    parsed = urlparse(url)
-    parts = [p for p in parsed.path.split("/") if p]
-    if len(parts) != 2 or parts[0] != "meet" or not parts[1].isdigit():
+# Teams が予定の本文に書き込む、会議の案内。新しい形の会議リンクと、パスコードの行。
+# リンクの p= はパスコードではない（別の値）ので、パスコードは本文の行から読む。
+# 行の見出しはメールボックスの言語で変わる（日本語と英語を読む）。
+_MEET_LINK = re.compile(r"https://teams\.microsoft\.com/meet/(\d+)(?:\?[^\s\"'<>]*)?")
+_PASSCODE = re.compile(r"(?:パスコード|Passcode)\s*[:：]\s*([^\s<]+)", re.IGNORECASE)
+
+
+def meeting_from_body(content: str) -> dict | None:
+    """予定の本文（HTML か文字）から、会議のリンク・会議 ID・パスコードを読む。
+
+    Teams は、予定を作ってから少し後（1〜2 分）に本文へ案内を書き込む。
+    まだ書き込まれていなければ None。
+    """
+    link = _MEET_LINK.search(content)
+    if not link:
         return None
-    passcode = parse_qs(parsed.query).get("p", [""])[0]
-    return {"meetingId": parts[1], "passcode": passcode}
+    passcode = _PASSCODE.search(content)
+    return {
+        "joinUrl": html.unescape(link.group(0)),
+        "meetingId": link.group(1),
+        "passcode": html.unescape(passcode.group(1)) if passcode else "",
+    }
+
+
+def _meeting(event: dict) -> dict:
+    """予定から会議の情報を取り出す。本文に案内があればそれを、無ければリンクだけ。"""
+    found = meeting_from_body(str((event.get("body") or {}).get("content") or ""))
+    if found:
+        return found
+    join_url = (event.get("onlineMeeting") or {}).get("joinUrl") or ""
+    return {"joinUrl": join_url, "meetingId": "", "passcode": ""}
+
+
+def _event_path(mailbox: str, event_id: str = "") -> str:
+    path = f"/users/{quote(mailbox, safe='@')}/events"
+    return f"{path}/{quote(event_id, safe='')}" if event_id else path
+
+
+def read_teams_meeting(token: str, mailbox: str, event_id: str) -> dict:
+    """作った予定を読み直し、会議の情報を返す（会議 ID・パスコードはまだ空のこともある）。"""
+    event = _graph(
+        token,
+        "GET",
+        f"{_event_path(mailbox, event_id)}?$select=onlineMeeting,body",
+        "予定の読み直し",
+        created=True,
+        # 本文は文字で受け取る。HTML だと見出しと値のあいだにタグや &nbsp; が入ることがある。
+        headers={"Prefer": 'outlook.body-content-type="text"'},
+    )
+    return _meeting(event)
 
 
 TIME_ZONE = "Tokyo Standard Time"
@@ -225,13 +269,14 @@ def create_teams_meeting(
 
     出席者は入れない（入れると Outlook が招待を自動で送る。案内は利用者が
     メールの作成画面から自分で送る）。予定を作った直後は会議のリンクが
-    まだ付いていないことがあるので、少し待って読み直す。
+    まだ付いていないことがあるので、少し待って読み直す。会議 ID とパスコードは
+    Teams が 1〜2 分後に本文へ書き込むので、たいていはまだ空で、画面が
+    read_teams_meeting で後から読み直す。
     """
-    user = f"/users/{quote(mailbox, safe='@')}"
     created = _graph(
         token,
         "POST",
-        f"{user}/events",
+        _event_path(mailbox),
         "Teams 会議の予定の作成",
         {
             "subject": subject,
@@ -245,23 +290,15 @@ def create_teams_meeting(
             **({"transactionId": transaction_id} if transaction_id else {}),
         },
     )
-    join_url = (created.get("onlineMeeting") or {}).get("joinUrl")
+    meeting = _meeting(created)
     for _ in range(retries):
-        if join_url:
+        if meeting["joinUrl"]:
             break
         time.sleep(delay)
-        again = _graph(
-            token,
-            "GET",
-            f"{user}/events/{quote(created['id'], safe='')}?$select=onlineMeeting",
-            "予定の読み直し",
-            created=True,
-        )
-        join_url = (again.get("onlineMeeting") or {}).get("joinUrl")
-    if not join_url:
+        meeting = read_teams_meeting(token, mailbox, created["id"])
+    if not meeting["joinUrl"]:
         raise GraphError(
             "予定は作りましたが、Teams 会議のリンクを受け取れませんでした。"
             "Outlook の予定表で確かめてください（組織の設定で Teams 会議が使えない可能性があります）。"
         )
-    meeting = meeting_from_join_url(join_url) or {"meetingId": "", "passcode": ""}
-    return {"joinUrl": join_url, "webLink": created.get("webLink", ""), **meeting}
+    return {"eventId": created["id"], "webLink": created.get("webLink", ""), **meeting}
