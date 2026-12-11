@@ -26,17 +26,23 @@ def configure(drive, settings=None, mime_type=GOOGLE_DOC_MIME):
     drive.doc_template = {"id": "doc-1", "name": "案内文の雛形", "mimeType": mime_type}
 
 
-def test_template_text_is_exported_as_plain_text(client, drive):
+def doc_html(*paragraphs):
+    """Google ドキュメントの HTML 書き出しの形（段落ごとに <p><span>…</span></p>）。"""
+    body = "".join(f'<p class="c1"><span class="c0">{p}</span></p>' for p in paragraphs)
+    return f"<html><head><style>p{{margin:0}}</style></head><body>{body}</body></html>".encode()
+
+
+def test_template_text_is_one_line_per_paragraph(client, drive):
     configure(drive)
-    drive.export_bytes = "﻿件名：ご案内\r\n本文".encode("utf-8")
+    # 空の段落 1 つは、空行 1 つ（Drive の text/plain の書き出しは 2 つにしてしまう）。
+    drive.export_bytes = doc_html("件名：ご案内", "", "本文")
 
     resp = client.get(f"{URL}/template/text")
 
     assert resp.status_code == 200
     assert resp.headers["cache-control"] == "no-store"
-    # Drive が付ける BOM は外して返す（改行の扱いは画面が揃える）。
-    assert resp.json() == {"fileName": "案内文の雛形", "text": "件名：ご案内\r\n本文"}
-    assert drive.exports == [("doc-1", "text/plain")]
+    assert resp.json() == {"fileName": "案内文の雛形", "text": "件名：ご案内\n\n本文"}
+    assert drive.exports == [("doc-1", "text/html")]
     # 設定したフォルダ・名前の最新版を、本人の代理で読む。
     assert drive.fetch_calls == [("folder-1", "案内文の雛形")]
     assert drive.delegated_emails == [TEST_EMAIL]
@@ -284,13 +290,13 @@ def test_reader_is_unset_until_chosen_even_with_a_template(client, drive):
 
 def test_reader_text_is_exported_by_the_user(client, drive):
     configure_reader(drive)
-    drive.export_bytes = "﻿物件名：名称\r\n".encode("utf-8")
+    drive.export_bytes = doc_html("物件名：名称")
 
     resp = client.get(f"{URL}/reader/text")
 
     assert resp.status_code == 200
     assert resp.headers["cache-control"] == "no-store"
-    assert resp.json() == {"fileName": "読み取りの設定", "text": "物件名：名称\r\n"}
+    assert resp.json() == {"fileName": "読み取りの設定", "text": "物件名：名称"}
     assert drive.fetch_calls == [("folder-r", "読み取りの設定")]
     assert drive.delegated_emails == [TEST_EMAIL]
     assert client.get(f"{URL}/reader").json() == {"configured": True, "fileName": "読み取りの設定"}

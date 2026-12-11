@@ -200,6 +200,7 @@ backend/                      # Cloud Run サービス (FastAPI)
   app/tools/remote_inspection_mail.py # 案内文の雛形・読み取りの設定（テキストへの書き出し）・Microsoft の設定・Teams 会議の作成
   app/clerk_auth.py           # Clerk JWT 検証
   app/google_drive.py         # 代理トークン・Drive API
+  app/doc_text.py             # Google ドキュメントの HTML 書き出しを、段落ごとに 1 行のテキストに
   app/microsoft_graph.py      # Microsoft Graph（アプリの権限。Google の ID トークンでシークレットなしにトークンを得る）
   app/google_docs.py          # Docs API（雛形のプレースホルダー置換）
   app/settings_store.py       # 共有設定（Firestore）

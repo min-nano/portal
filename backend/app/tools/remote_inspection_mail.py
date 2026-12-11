@@ -27,7 +27,7 @@ from fastapi import Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from .. import google_drive, microsoft_graph, portal_sdk
+from .. import doc_text, google_drive, microsoft_graph, portal_sdk
 from ..clerk_auth import User
 from ..portal_sdk import Template, Tool, ToolError, require_internal_user, require_user
 
@@ -63,7 +63,8 @@ READER = Template(
     ),
 )
 
-TEXT_MIME = "text/plain"
+# テキストは HTML の書き出しから作る（doc_text.py。text/plain は空行を倍にするため）。
+HTML_MIME = "text/html"
 
 # アプリケーション（クライアント）ID とディレクトリ（テナント）ID は GUID。
 _GUID = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
@@ -98,18 +99,16 @@ async def preview_template(user: User = Depends(require_user)):
 
 
 def _as_text(template: Template, user: User, context: str) -> JSONResponse:
-    """Drive の Google ドキュメントを、テキストとして返す（中身を使うのは画面）。
-
-    差し替えればすぐ変わるので、キャッシュさせない。
+    """Drive の Google ドキュメントを、段落ごとに 1 行のテキストとして返す（中身を
+    使うのは画面）。差し替えればすぐ変わるので、キャッシュさせない。
     """
     session = portal_sdk.delegated_session(user)
     latest = template.latest(session)
-    content = google_drive.export_file(session, latest["id"], TEXT_MIME, context=context)
+    content = google_drive.export_file(session, latest["id"], HTML_MIME, context=context)
     return JSONResponse(
         {
             "fileName": latest.get("name", ""),
-            # Drive が書き出すテキストは UTF-8（先頭に BOM が付く）。
-            "text": content.decode("utf-8-sig", errors="replace"),
+            "text": doc_text.text_from_doc_html(content.decode("utf-8", errors="replace")),
         },
         headers={"Cache-Control": "no-store"},
     )
