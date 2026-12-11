@@ -1,0 +1,14 @@
+# 架空のページ（inspection-page.html）の読み取りの設定。
+物件名：案件名
+物件ID：案件番号
+住所：所在地
+会社名：施工会社
+担当者名：担当者
+宛先：^通知先\d+$
+連絡欄：.notes-body
+本人：ログイン中：(\S+　\S+)
+工程：td.step-name
+予定日時：td.step-date
+検査員：td.step-who span
+リモート検査：td.step-remote
+リモート検査の印：○

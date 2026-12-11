@@ -337,13 +337,18 @@ def copy_file(session: AuthorizedSession, file_id: str, name: str) -> dict:
     return resp.json()
 
 
-def export_file(session: AuthorizedSession, file_id: str, mime_type: str) -> bytes:
+def export_file(
+    session: AuthorizedSession,
+    file_id: str,
+    mime_type: str,
+    context: str = "PDF への書き出し",
+) -> bytes:
     """Google ドキュメント等を指定の形式へ書き出す。"""
     resp = session.get(
         f"{_FILES_URL}/{file_id}/export",
         params={"mimeType": mime_type},
     )
-    _raise_for_status(resp, "PDF への書き出し")
+    _raise_for_status(resp, context)
     return resp.content
 
 

@@ -178,3 +178,39 @@ def test_docs_replace_with_no_placeholders_makes_no_request():
             raise AssertionError("空の置換表で API を呼んではいけない")
 
     assert google_docs.replace_all_text(FakeSession(), "doc-1", {}) == {}
+
+
+# --- 書き出し（export） -------------------------------------------------------
+
+
+class _ExportSession:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def get(self, url, params=None):
+        self.calls.append((url, params))
+        return self.response
+
+
+class _ExportResponse(FakeResponse):
+    content = b"exported"
+
+
+def test_export_returns_the_exported_bytes():
+    session = _ExportSession(_ExportResponse(200, {}))
+
+    assert google_drive.export_file(session, "doc-1", "text/plain") == b"exported"
+    url, params = session.calls[0]
+    assert url.endswith("/files/doc-1/export")
+    assert params == {"mimeType": "text/plain"}
+
+
+def test_export_failure_names_what_was_being_done():
+    session = _ExportSession(FakeResponse(404, {"error": {"message": "File not found"}}))
+
+    # 既定は PDF への書き出し。テキストへの書き出しは、呼び出し側がそう名乗る。
+    with pytest.raises(DriveError, match="^PDF への書き出しに失敗しました"):
+        google_drive.export_file(session, "doc-1", "application/pdf")
+    with pytest.raises(DriveError, match="^雛形のテキストへの書き出しに失敗しました"):
+        google_drive.export_file(session, "doc-1", "text/plain", context="雛形のテキストへの書き出し")
