@@ -107,10 +107,12 @@ Microsoft 365 の管理者が行います。
    * 種類: 明示的なサブジェクト識別子。値はランタイム サービスアカウントの固有 ID（数字。`gcloud iam service-accounts describe <ランタイム SA> --format='value(uniqueId)'` でも分かる）
    * 対象ユーザー: `api://AzureADTokenExchange`（既定のまま）
 3. **API のアクセス許可**: Microsoft Graph の権限は**何も足しません**（既定の `User.Read` も外してよい）。前の版（ブラウザでサインインする方式）で足した委任のアクセス許可と、「シングルページ アプリケーション」のプラットフォームも、もう要らないので消します
-4. **予定表への権限を、検査担当のグループに絞って与える**（Exchange Online PowerShell）。グループは、メールが有効なセキュリティ グループ（または配布グループ）にします。`<オブジェクト ID>` は、アプリの登録ではなく**エンタープライズ アプリケーション**（サービス プリンシパル）の概要にあるオブジェクト ID です
+4. **検査担当のグループを作る**: Exchange 管理センター → 受信者 → グループ →「メールが有効なセキュリティ」（または Microsoft 365 管理センターで種類に「メールが有効なセキュリティ」を選ぶ）。Entra 管理センターの「セキュリティ」グループはメールが有効にならず、後から有効にもできないので、Exchange の範囲には使えません。メンバーの追加・削除も Exchange 管理センターか Microsoft 365 管理センターで行います（Entra 管理センターでは表示だけ）。アドレス帳には出さない設定にしておくと、宛先の候補に出ません
+5. **予定表への権限を、そのグループに絞って与える**（Exchange Online PowerShell）。この手順に画面はありません。パソコンに何も入れずに行うなら、Azure ポータルの Cloud Shell（PowerShell）を使います（Exchange Online のモジュールが入っています）。Cloud Shell では `Connect-ExchangeOnline` を引数なしで実行します。`-Device` を付けると、セキュリティの既定値にブロックされることがあります（エラー 530035）。`<オブジェクト ID>` は、アプリの登録ではなく**エンタープライズ アプリケーション**（サービス プリンシパル）の概要にあるオブジェクト ID です
 
    ```powershell
    Connect-ExchangeOnline
+   Enable-OrganizationCustomization   # 初めてのテナントだけ。要るときは New-ManagementScope がそう言う
    New-ServicePrincipal -AppId <クライアント ID> -ObjectId <オブジェクト ID> -DisplayName "Portal remote inspection"
    $group = (Get-DistributionGroup "<検査担当のグループのアドレス>").DistinguishedName
    New-ManagementScope -Name "Portal remote inspection" -RecipientRestrictionFilter "MemberOfGroup -eq '$group'"
@@ -118,11 +120,13 @@ Microsoft 365 の管理者が行います。
    ```
 
    確かめ方: `Test-ServicePrincipalAuthorization -Identity <クライアント ID> -Resource <担当者のアドレス>` で、グループの人は `InScope` が `True`、ほかの人は `False` になること。設定が効くまで、30 分〜2 時間ほどかかることがあります
-5. 概要の「アプリケーション（クライアント）ID」と「ディレクトリ（テナント）ID」を、ツールの画面の「Microsoft の設定（全員共通）」に入れて保存する（アプリとしてトークンを得るので、テナントは必須）
+
+   `Enable-OrganizationCustomization` を実行した直後は、グローバル管理者でも `New-ManagementRoleAssignment` が「delegating role assignment が要る」という権限エラーで通らないことがあります（`Get-ManagementRoleAssignment -Role "Application Calendars.ReadWrite" -Delegating $true -GetEffectiveUsers` に自分が出ていても）。反映を待つしかなく、翌日には通りました。スコープ名を変えたり、自分を Organization Management に直接入れたりしても変わりません
+6. 概要の「アプリケーション（クライアント）ID」と「ディレクトリ（テナント）ID」を、ツールの画面の「Microsoft の設定（全員共通）」に入れて保存する（アプリとしてトークンを得るので、テナントは必須）
 
 クライアント ID とテナントは秘密ではありません。共有設定（Firestore）の、このツールの設定に入ります（`microsoft_client_id`・`microsoft_tenant`）。雛形の設定と同じ文書に入るので、2 人がまったく同時に保存すると片方が戻ることがあります（滅多に変えない設定なので、保存した後に画面で確かめてください）。
 
-検査担当の人が増えたら、グループに足すだけです。グループに入っていない人が「Teams 会議を作る」を押すと、「管理スコープに入っているか確かめてください」と出ます。
+検査担当の人が増えたら、グループに足すだけです（会議を作れるようになるまで、しばらくかかることがあります）。グループに入っていない人が「Teams 会議を作る」を押すと、「管理スコープに入っているか確かめてください」と出ます。
 
 **PR のプレビュー環境**も、本番と同じランタイム サービスアカウントで動くので、同じアプリの登録とフェデレーション資格情報で会議を作れます（リダイレクト URI のような PR ごとの登録は要りません）。共有設定はプレビューごとに分かれているので、プレビューの画面でも「Microsoft の設定」を保存します。
 
