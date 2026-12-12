@@ -175,4 +175,4 @@ def run() -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
-    sys.exit(run())
+    sys.exit(common.run_main(run))

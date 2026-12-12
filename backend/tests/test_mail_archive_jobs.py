@@ -690,3 +690,29 @@ def test_dry_run_passes_are_limited(world, monkeypatch):
     monkeypatch.setattr(dry_run_job, "_run_once", lambda deadline: calls.append(1) or True)
     dry_run_job.run()
     assert len(calls) == dry_run_job._PASSES
+
+
+def test_cancel_releases_the_lock(world, monkeypatch):
+    # Cloud Run のキャンセル（SIGTERM）でも、処理中の印は外れる（残ると期限まで飛ばされ続ける）
+    import os
+    import signal
+
+    from app.mail_archive import common
+
+    def cancelled(*args):
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(dry_run_job, "dry_run_user", cancelled)
+    released_first = []
+    monkeypatch.setattr(store, "release_all", lambda: released_first.append(set(world.locks)))
+    world.users = {EMAIL: REQUESTED}
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            common.run_main(dry_run_job.run)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert exited.value.code == 128 + signal.SIGTERM
+    assert released_first == [{EMAIL}]  # 後片付けより先に、持っている印を外しに行く
+    assert world.released == [EMAIL] and not world.locks
+    assert world.merged == []  # 途中の結果は書かない（依頼は残り、次に押せば数え直す）

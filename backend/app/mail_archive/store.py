@@ -28,6 +28,10 @@ from .. import settings_store
 _USERS = "mail_archive"
 _LOCKS = "mail_archive_locks"
 
+# この実行が持っている（取ろうとしている）印。終了の合図（SIGTERM）を受けたときに、後片付け
+# （IMAP の LOGOUT など、待たされうる）より先に外せるよう覚えておく（release_all）。
+_held: dict[str, str] = {}
+
 
 def _user_path(collection: str, email: str) -> str:
     # メールアドレスはドキュメント ID になる。"/" が入るとパスの区切りになって
@@ -93,9 +97,22 @@ def acquire(email: str, kind: str, minutes: int) -> str | None:
     ときから変わっていない場合だけ（最後に書かれた時刻を条件にする）なので、2 つの
     実行が同時に期限切れの印を見つけても、片方しか取れない。
     """
+    token = uuid.uuid4().hex
+    # 作っている途中で終了の合図が来ても外せるよう、作る前に覚える（取れなければ忘れる）。
+    _held[email] = token
+    try:
+        got = _acquire(email, kind, minutes, token)
+    except BaseException:  # 終了の合図なら、印はもう外してある（common._terminate）
+        _held.pop(email, None)
+        raise
+    if got is None:
+        _held.pop(email, None)
+    return got
+
+
+def _acquire(email: str, kind: str, minutes: int, token: str) -> str | None:
     client = settings_store._client()
     document = client.document(_user_path(_LOCKS, email))
-    token = uuid.uuid4().hex
     lock = {"kind": kind, "until": _now() + timedelta(minutes=minutes), "token": token}
     try:
         document.create(lock)
@@ -120,6 +137,8 @@ def acquire(email: str, kind: str, minutes: int) -> str | None:
 
 def release(email: str, token: str) -> None:
     """自分が取った印だけを消す（期限切れでほかの実行に取り直された印は消さない）。"""
+    if _held.get(email) == token:
+        del _held[email]
     client = settings_store._client()
     document = client.document(_user_path(_LOCKS, email))
     held = document.get()
@@ -129,3 +148,13 @@ def release(email: str, token: str) -> None:
         document.delete(option=client.write_option(last_update_time=held.update_time))
     except (google_exceptions.FailedPrecondition, google_exceptions.NotFound):
         pass  # 読んだ後にほかの実行が取り直した・消えた印は、消さない
+
+
+def release_all() -> None:
+    """この実行が持っている印をすべて外す（終了の合図を受けたとき）。失敗しても続ける。"""
+    for email, token in list(_held.items()):
+        try:
+            release(email, token)
+        except Exception as e:  # 外せなかった印は期限で外れる。ほかの印は外し続ける
+            print(f"{email}: 処理中の印を外せませんでした（{e}）")
+
