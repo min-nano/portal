@@ -123,6 +123,15 @@ def test_search_before_uses_an_english_imap_date():
         mailbox(responses={"SEARCH": ("NO", [b""])}).deleted_uids()
 
 
+def test_search_since_includes_the_day():
+    box = mailbox(responses={"SEARCH": {"SINCE": ("OK", [b"12 13"])}})
+    assert box.search_since(date(2026, 12, 10)) == [12, 13]
+    assert box._conn.calls[-1] == ("SEARCH", "SINCE", "10-Dec-2026")
+    assert mailbox(responses={"SEARCH": {"SINCE": ("OK", [None])}}).search_since(date(2026, 12, 10)) == []
+    with pytest.raises(ImapError, match="検索"):
+        mailbox(responses={"SEARCH": ("NO", [b""])}).search_since(date(2026, 12, 10))
+
+
 def test_fetch_headers_reads_keys_sizes_and_flags_in_chunks(monkeypatch):
     monkeypatch.setattr(imap, "_FETCH_CHUNK", 2)
     data = [

@@ -392,3 +392,33 @@ def test_a_failing_folder_list_is_a_readable_error(client, env, monkeypatch):
     resp = client.post(f"{URL}/connection", json={"host": "h.example.com", "username": "me", "password": "pw"})
     assert resp.status_code == 502 and "フォルダの一覧を読めませんでした" in resp.json()["error"]
     assert env.mailboxes[-1].logged_out  # 失敗しても接続は閉じる
+
+
+def test_drive_export_is_off_until_chosen_and_kept_when_not_sent(client, env):
+    view = client.get(f"{URL}/settings").json()
+    assert (view["driveExport"], view["driveExportResult"], view["driveExportFolderId"]) == (False, None, "")
+    view = client.put(f"{URL}/settings", json=body()).json()
+    assert view["driveExport"] is False and env.docs[TEST_EMAIL]["drive_export_enabled"] is False
+    view = client.put(f"{URL}/settings", json=body(password=None, driveExport=True)).json()
+    assert view["driveExport"] is True and env.docs[TEST_EMAIL]["drive_export_enabled"] is True
+    # 送られてこなければ（古い画面など）、今の選択のまま。
+    client.put(f"{URL}/settings", json=body(password=None))
+    assert env.docs[TEST_EMAIL]["drive_export_enabled"] is True
+    env.docs[TEST_EMAIL]["drive_export"] = {"finished_at": datetime(2026, 12, 12, tzinfo=UTC), "written": 3}
+    env.docs[TEST_EMAIL]["drive_export_folder_id"] = "folder-1"
+    view = client.get(f"{URL}/settings").json()
+    assert view["driveExportResult"] == {"finished_at": "2026-12-12T00:00:00+00:00", "written": 3}
+    assert view["driveExportFolderId"] == "folder-1"
+
+
+def test_drive_export_must_be_a_yes_or_no(client, env):
+    resp = client.put(f"{URL}/settings", json=body(driveExport="yes"))
+    assert resp.status_code == 400 and "Google ドライブへの書き出し" in resp.json()["error"]
+    assert env.docs == {} and env.secrets == {}
+
+
+def test_the_view_says_whether_the_drive_export_job_exists(client, env, monkeypatch):
+    env.docs[TEST_EMAIL] = {"password_set": True, "folders": []}
+    assert client.get(f"{URL}/settings").json()["driveExportJobAvailable"] is False
+    monkeypatch.setenv("MAIL_ARCHIVE_DRIVE_EXPORT_JOB", "projects/p/locations/r/jobs/mail-archive-drive-export")
+    assert client.get(f"{URL}/settings").json()["driveExportJobAvailable"] is True

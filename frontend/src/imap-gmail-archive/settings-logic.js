@@ -46,6 +46,7 @@ export function buildPayload(form) {
     ageDays: Number(form.ageDays),
     intervalWeeks: Number(form.intervalWeeks),
     deleteMode: form.deleteMode,
+    driveExport: form.driveExport === 'on',
   };
   if (form.password) payload.password = form.password;
   return payload;
@@ -146,4 +147,34 @@ export function dryRunState(view) {
     return { disabled: true, hint: '設定を保存すると、ドライランができます。' };
   }
   return { disabled: false, hint: '' };
+}
+
+/**
+ * Google ドライブへの書き出しの、前回の結果の 1 行。enabled は今の設定（書き出すかどうか）、
+ * available は書き出しのジョブがこの環境に用意されているか。
+ * 書き出しをやめた後は、ジョブが古いファイルだけを消していく（stopped）。
+ */
+export function describeDriveExport(result, enabled, available = true) {
+  if (!result || !result.finished_at) {
+    if (!enabled) return '';
+    return available
+      ? 'Google ドライブへの書き出し: まだ動いていません（1 日 1 回、サーバーのジョブが書き出します）。'
+      : 'Google ドライブへの書き出し: この環境には書き出しのジョブが用意されていないので、動きません（管理者の設定が要ります）。';
+  }
+  const head = `Google ドライブへの書き出し（${formatDateTime(result.finished_at)}）`;
+  if (result.stopped) {
+    if (result.error) return `${head}: 古いファイルを消せませんでした（${result.error}）。次の回にやり直します。`;
+    return `${head}: 書き出しをやめたので、古いファイル ${result.deleted} 個を消しました。`;
+  }
+  if (result.error) return `${head}: 失敗しました（${result.error}）。次の回にやり直します。`;
+  const parts = [`${result.since} からのメールを ${result.written} 通書き出し`, `書き出し済み ${result.already} 通`];
+  if (result.failed) parts.push(`失敗 ${result.failed} 件`);
+  if (result.deleted) parts.push(`古いファイル ${result.deleted} 個を削除`);
+  const rest = result.incomplete ? '（時間切れ。残りは次の回に書き出します）' : '';
+  return `${head}: ${parts.join('、')}${rest}`;
+}
+
+/** 書き出し先のフォルダを Google ドライブで開く URL（まだ無ければ空）。 */
+export function driveFolderUrl(folderId) {
+  return folderId ? `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}` : '';
 }

@@ -47,6 +47,11 @@ def dry_run_job_name() -> str:
     return os.environ.get("MAIL_ARCHIVE_DRY_RUN_JOB", "").strip()
 
 
+def drive_export_job_name() -> str:
+    """直近のメールの書き出しのジョブ。portal-api は起動しない（Scheduler が起動する）。画面に、用意があるかを出すためだけに使う。"""
+    return os.environ.get("MAIL_ARCHIVE_DRIVE_EXPORT_JOB", "").strip()
+
+
 def _session() -> AuthorizedSession:
     with _lock:
         if "session" not in _state:

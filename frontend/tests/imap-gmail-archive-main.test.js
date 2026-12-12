@@ -156,6 +156,7 @@ describe('はじめての設定', () => {
       ageDays: 30,
       intervalWeeks: 1,
       deleteMode: 'auto',
+      driveExport: false,
     });
     expect($('password').value).toBe(''); // パスワードは画面に残さない
     expect($('passwordHint').textContent).toContain('保存済み');
@@ -226,6 +227,44 @@ describe('保存済みの設定', () => {
     await open();
     expect($('deleteIssues').hidden).toBe(false);
     expect($('deleteIssueList').children).toHaveLength(1);
+  });
+
+  it('Google ドライブへの書き出しの選択と前回の結果、フォルダへのリンクを出す', async () => {
+    await open();
+    expect($('driveExport').value).toBe('off');
+    expect($('driveExportResult').textContent).toBe('');
+    expect($('driveExportFolder').hidden).toBe(true);
+    expect($('driveExportIssues').hidden).toBe(true);
+
+    initial = savedView({
+      driveExport: true,
+      driveExportFolderId: 'folder-1',
+      driveExportResult: {
+        finished_at: '2026-12-12T21:00:00Z',
+        since: '2026-12-11',
+        written: 2,
+        already: 0,
+        failed: 1,
+        deleted: 0,
+        failures: [{ date: '2026-12-12 09:00', folder: '受信トレイ', subject: '見積', reason: '書けません' }],
+      },
+    });
+    await open();
+    expect($('driveExport').value).toBe('on');
+    expect($('driveExportResult').textContent).toContain('2 通書き出し');
+    expect($('driveExportFolder').hidden).toBe(false);
+    expect($('driveExportLink').getAttribute('href')).toBe('https://drive.google.com/drive/folders/folder-1');
+    expect($('driveExportIssues').hidden).toBe(false);
+    expect($('driveExportIssueList').textContent).toBe('2026-12-12 09:00 受信トレイ「見積」: 書けません');
+
+    initial = savedView({ driveExport: true, driveExportJobAvailable: false });
+    await open();
+    expect($('driveExportResult').textContent).toContain('ジョブが用意されていない');
+
+    $('driveExport').value = 'off';
+    mocks.send.mockResolvedValueOnce(savedView({ driveExport: false }));
+    await click('saveBtn');
+    expect(mocks.send.mock.calls.at(-1)[2].driveExport).toBe(false);
   });
 
   it('ドライランを依頼し、コピーする予定の一覧を出す', async () => {

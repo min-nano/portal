@@ -1,5 +1,6 @@
 <!-- 設定は利用者ごと（サインインした本人の分だけ）。実際のコピーと削除は、サーバーのジョブが
-     週 1 回動いて行う（docs/tools/imap-gmail-archive.md）。 -->
+     週 1 回動いて行う。Google ドライブへの書き出しは別のジョブが 1 日 1 回行う
+     （docs/tools/imap-gmail-archive.md）。 -->
 <div class="page-head">
   <h2>メールの取り込み</h2>
 </div>
@@ -76,6 +77,16 @@
           </select>
         </div>
       </div>
+      <div class="field">
+        <label for="driveExport">直近のメールの Google ドライブへの書き出し</label>
+        <div class="field-row">
+          <select id="driveExport">
+            <option value="off" selected>しない</option>
+            <option value="on">する（1 日 1 回）</option>
+          </select>
+        </div>
+        <p class="hint">受信トレイと送信済みの直近 3 日のメールを、Google ドライブの「直近のメール（ポータルの書き出し）」フォルダに 1 通ずつ書き出します（AI のアシスタントなどが読むため）。書き出したファイルは 7 日で消します。IMAP と Gmail には手を付けません。</p>
+      </div>
     </div>
     <div class="archive-actions">
       <button type="button" id="saveBtn">保存</button>
@@ -112,6 +123,12 @@
       <button type="button" id="approveBtn" disabled>IMAP から削除する</button>
     </div>
     <p class="hint" id="approveHint"></p>
+    <p id="driveExportResult"></p>
+    <p id="driveExportFolder" hidden><a id="driveExportLink" target="_blank" rel="noopener">書き出し先のフォルダを開く</a></p>
+    <details id="driveExportIssues" class="memo" hidden>
+      <summary>書き出せなかったメール</summary>
+      <ul id="driveExportIssueList"></ul>
+    </details>
   </section>
 </form>
 <div id="message"></div>

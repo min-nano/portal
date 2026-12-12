@@ -129,7 +129,7 @@ def quote(name: str) -> str:
 
 
 def imap_date(day: date) -> str:
-    """SEARCH BEFORE に渡す日付（例 12-Nov-2026）。ロケールに左右されないよう月名は自前で持つ。"""
+    """SEARCH BEFORE・SINCE に渡す日付（例 12-Nov-2026）。ロケールに左右されないよう月名は自前で持つ。"""
     return f"{day.day:02d}-{_MONTHS[day.month - 1]}-{day.year}"
 
 
@@ -185,6 +185,12 @@ class Mailbox:
 
     def search_before(self, day: date) -> list[int]:
         typ, data = self._conn.uid("SEARCH", "BEFORE", imap_date(day))
+        _check(typ, data, "検索")
+        return [int(u) for u in (data[0] or b"").split()]
+
+    def search_since(self, day: date) -> list[int]:
+        """day 以降（INTERNALDATE。その日を含む）に届いたメールの UID（Google ドライブへの書き出し用）。"""
+        typ, data = self._conn.uid("SEARCH", "SINCE", imap_date(day))
         _check(typ, data, "検索")
         return [int(u) for u in (data[0] or b"").split()]
 
