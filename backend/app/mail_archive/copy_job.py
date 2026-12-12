@@ -101,6 +101,7 @@ def _copy(email, settings, cutoff, deadline, status):
         return
     session = gmail.session(email, gmail.COPY_SCOPES)
     by_key = common.index(gmail.scan(session, common.oldest_epoch(keyed), deadline))
+    common.report_sizes(by_key, keyed)
     pending = [c for c in keyed if common.find(by_key, c.message, include_trashed=True) is None]
     status["already"] += len(keyed) - len(pending)
     print(f"  Gmail にあるもの {status['already']} 通、コピーするもの {len(pending)} 通")

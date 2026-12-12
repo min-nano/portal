@@ -2,6 +2,7 @@
 
 import os
 import signal
+import statistics
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -52,6 +53,8 @@ def collect(
     validity を渡すと、フォルダ名 -> UIDVALIDITY を書き込む（つなぎ直した後に、UID が
     同じメールを指していることを確かめるため）。
     """
+    capabilities = " ".join(sorted(mailbox.capabilities))
+    print(f"  IMAP の機能: {capabilities}（ゴミ箱へ移す方法: {imap.trash_method(mailbox.capabilities)}）")
     found = []
     for folder in folders:
         opened = mailbox.open(folder["name"], readonly=readonly)
@@ -88,6 +91,49 @@ def find(by_key: dict, message: imap.Message, include_trashed: bool) -> gmail.Gm
         if include_trashed or not candidate.trashed:
             return candidate
     return None
+
+
+_SIZE_SAMPLES = 20  # 大きさが合わなかったメールを、ログに何通まで並べるか
+
+
+def report_sizes(by_key: dict, candidates: list[Candidate]) -> None:
+    """照合キーが合ったメールの大きさの差（Gmail − IMAP）をログに出す。
+
+    大きさの許容幅（matching.SIZE_TOLERANCE_*）を実測で決め直すため。差はいちばん近い Gmail の
+    メールとのもの。件名などの中身は出さず、フォルダ・UID・大きさだけを出す。
+    """
+    matched = []  # (差, IMAP の大きさ)
+    missed = []  # (候補, 差)
+    for candidate in candidates:
+        message = candidate.message
+        found = by_key.get(message.key, []) if message.key is not None else []
+        if not found:
+            continue
+        diff = min((m.size - message.size for m in found), key=abs)
+        if matching.sizes_match(message.size, message.size + diff):
+            matched.append((diff, message.size))
+        else:
+            missed.append((candidate, diff))
+    print(
+        f"  大きさの照合: 照合キーが合った {len(matched) + len(missed)} 通のうち、"
+        f"大きさも合った {len(matched)} 通、合わなかった {len(missed)} 通"
+    )
+    if matched:
+        diffs = [d for d, _ in matched]
+        ratio = max(abs(d) / max(size, 1) for d, size in matched) * 100
+        print(
+            f"  大きさの差（Gmail − IMAP、合ったもの）: 最小 {min(diffs)}・中央 {int(statistics.median(diffs))}・"
+            f"最大 {max(diffs)} バイト、差 0 は {diffs.count(0)} 通、IMAP 側との比の最大 {ratio:.2f}%"
+        )
+    for candidate, diff in missed[:_SIZE_SAMPLES]:
+        label = candidate.folder.get("label") or candidate.folder["name"]
+        size = candidate.message.size
+        print(
+            f"    大きさが合わなかったもの: フォルダ「{label}」UID {candidate.message.uid}、"
+            f"IMAP {size} バイト・Gmail {size + diff} バイト（差 {diff}）"
+        )
+    if len(missed) > _SIZE_SAMPLES:
+        print(f"    ほか {len(missed) - _SIZE_SAMPLES} 通")
 
 
 def issue(candidate: Candidate, reason: str) -> dict:

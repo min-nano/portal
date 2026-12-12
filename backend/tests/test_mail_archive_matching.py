@@ -134,6 +134,7 @@ class FakeMailbox:
     def __init__(self, folders):
         self.folders = folders  # name -> [Message]
         self.opened = []
+        self.capabilities = {"IMAP4REV1"}
 
     def open(self, name, readonly):
         self.opened.append((name, readonly))
