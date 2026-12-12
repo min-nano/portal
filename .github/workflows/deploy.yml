@@ -149,13 +149,16 @@ jobs:
             --set-env-vars "$RUN_ENV_VARS" \
             --quiet
       - name: Deploy the mail archive jobs
-        # IMAP メール取り込みツールの 3 つの Cloud Run ジョブ（コピー・削除・ドライラン）を、いま
+        id: mail_jobs
+        # IMAP メール取り込みツールの Cloud Run ジョブ（コピー・削除・ドライラン・起動専用）を、いま
         # デプロイした portal-api と同じイメージで作り直す（ビルドは 1 回だけ）。
         # ジョブごとに別のサービスアカウントで動かす（domain-wide delegation のスコープを
         # ジョブごとに要るものだけにするため。docs/tools/imap-gmail-archive.md）。
         # DWD_SERVICE_ACCOUNT_EMAIL は代理トークンに署名する SA で、ジョブ自身の SA。
-        # 起動は Cloud Scheduler（コピー。週 1 回）と、承認ボタン・コピーのジョブ（削除）、
-        # ドライランのボタン（ドライラン）。
+        # 起動は起動専用のジョブ（コピー。週 1 回）と、承認ボタン・コピーのジョブ（削除）、
+        # ドライランのボタン（ドライラン）。起動専用のジョブ（mail-archive-trigger）は Scheduler が毎時起動し、
+        # 下の MAIL_ARCHIVE_TRIGGERS の表で予定の来たジョブを起動する（app/mail_archive/trigger_job.py）。
+        # Scheduler の SA で動き、持つのはジョブを起動する権限だけ（新しい SA は要らない）。
         # タスクの時間の上限は、1 回の処理の上限（6 時間。app/mail_archive/common.py）より長くとる。
         if: env.MAIL_ARCHIVE_JOBS == 'true'
         env:
@@ -201,10 +204,23 @@ jobs:
             --task-timeout 7h --max-retries 0 \
             --set-env-vars "^;^$base;DWD_SERVICE_ACCOUNT_EMAIL=$DELETE_SA" \
             --quiet
+          # 起動専用のジョブ。ジョブごとの頻度はこの表で変える（ジョブの名前=cron（分 時 日 月 曜日。日本時間）を
+          # | で区切る。毎時 0 分に動くので、分は 0）。利用者ごとのコピーの間隔（1・2・4 週）はコピーのジョブが
+          # 決めるので、コピーは週 1 回のまま。
+          triggers="mail-archive-copy=0 3 * * 1"
+          gcloud run jobs deploy mail-archive-trigger \
+            --image "$image" \
+            --region asia-northeast1 \
+            --project "$PROJECT_ID" \
+            --service-account "$SCHED_SA" \
+            --command python --args=-m,app.mail_archive.trigger_job \
+            --task-timeout 10m --max-retries 0 \
+            --set-env-vars "^;^MAIL_ARCHIVE_JOBS_PARENT=projects/$PROJECT_ID/locations/asia-northeast1;MAIL_ARCHIVE_TRIGGERS=$triggers" \
+            --quiet
           # ジョブを起動する権限（run.invoker）もそろえる。削除のジョブは承認ボタン（portal-api）と
           # コピーのジョブが、ドライランのジョブはドライランのボタン（portal-api）が、コピーのジョブは
-          # Scheduler が起動する。付け足すだけで、ほかのメンバーは外さない（同じものを付けても何も
-          # 変わらない）。ジョブの IAM の変更は、デプロイ用 SA の run.admin に含まれる。
+          # 起動専用のジョブ（Scheduler の SA で動く）が、起動専用のジョブは Scheduler が起動する。
+          # 付け足すだけで、ほかのメンバーは外さない（同じものを付けても何も変わらない）。ジョブの IAM の変更は、デプロイ用 SA の run.admin に含まれる。
           invoker() {
             gcloud run jobs add-iam-policy-binding "$1" --region asia-northeast1 \
               --project "$PROJECT_ID" --member "serviceAccount:$2" --role roles/run.invoker \
@@ -214,6 +230,7 @@ jobs:
           invoker mail-archive-delete "$COPY_SA"
           invoker mail-archive-dry-run "$API_SA"
           invoker mail-archive-copy "$SCHED_SA"
+          invoker mail-archive-trigger "$SCHED_SA"
       - name: Apply the Artifact Registry cleanup policy
         # ソースデプロイのイメージが溜まり続けないよう、リポジトリの
         # クリーンアップポリシーを artifact-registry/cleanup-policy.json の内容に
@@ -232,36 +249,47 @@ jobs:
             --no-dry-run \
             --quiet
       - name: Set up the mail archive schedule
-        # コピーのジョブを週 1 回（月曜 3:00 JST）起動する Cloud Scheduler のジョブを、デプロイのたびに
+        # 起動専用のジョブを毎時 0 分に起動する Cloud Scheduler のジョブを、デプロイのたびに
         # 無ければ作り、あれば下の設定にそろえる（手で作り忘れたり、ずれたりしないように）。
-        # 利用者ごとの間隔（1・2・4 週）はコピーのジョブが決めるので、頻度は週 1 回のまま。
+        # ジョブごとの頻度は、前のステップの MAIL_ARCHIVE_TRIGGERS の表で決める。
+        # 以前の mail-archive-copy-weekly は、デプロイ用 SA に消す権限が無いので、手で消す（docs/setup.md）。
         # デプロイ用 SA には読む・作る・変える権限だけを付ける（消す・止めるは付けない）。
         # update は指定した項目だけを変えるので、手で一時停止したジョブは止まったまま。
         # Artifact Registry のクリーンアップポリシーの後に置き、ここで失敗してもそちらは当たるように
-        # する。逆にそちらが失敗してもここは行う（!cancelled()）。
-        if: ${{ !cancelled() && env.MAIL_ARCHIVE_JOBS == 'true' }}
+        # する。逆にそちらが失敗してもここは行う（!cancelled()）。ジョブのデプロイに失敗したときは行わない
+        # （起動専用のジョブが無いまま Scheduler を向け替えて、毎時失敗し続けないように）。
+        if: ${{ !cancelled() && env.MAIL_ARCHIVE_JOBS == 'true' && steps.mail_jobs.outcome == 'success' }}
         env:
           PROJECT_ID: '${{ vars.PROJECT_ID }}'
           SCHED_SA: '${{ vars.MAIL_ARCHIVE_SCHEDULER_SA_EMAIL }}'
         run: |
           err="$(mktemp)"
-          if gcloud scheduler jobs describe mail-archive-copy-weekly --location asia-northeast1 \
+          if gcloud scheduler jobs describe mail-archive-trigger-hourly --location asia-northeast1 \
               --project "$PROJECT_ID" --format='value(name)' >/dev/null 2>"$err"; then
             verb=update
           elif grep -q NOT_FOUND "$err"; then
             verb=create
+            # 以前の mail-archive-copy-weekly を手で一時停止していたら（コピーを止めていたら）、作らずに止める。
+            # 新しく作る Scheduler のジョブは動いている状態で始まり、止めていたコピーが動き出すため
+            # （デプロイ用 SA には止める権限が無い）。
+            old="$(gcloud scheduler jobs describe mail-archive-copy-weekly --location asia-northeast1 \
+              --project "$PROJECT_ID" --format='value(state)' 2>/dev/null || true)"
+            if [ "$old" = PAUSED ]; then
+              echo "::error::mail-archive-copy-weekly が一時停止中です。止めたまま移す手順は docs/setup.md「11」の「起動専用のジョブへの移行」にあります"
+              exit 1
+            fi
           else
             cat "$err"
-            echo "::error::Scheduler のジョブ mail-archive-copy-weekly を確かめられませんでした"
+            echo "::error::Scheduler のジョブ mail-archive-trigger-hourly を確かめられませんでした"
             exit 1
           fi
-          gcloud scheduler jobs "$verb" http mail-archive-copy-weekly \
+          gcloud scheduler jobs "$verb" http mail-archive-trigger-hourly \
             --location asia-northeast1 \
             --project "$PROJECT_ID" \
-            --schedule "0 3 * * 1" \
+            --schedule "0 * * * *" \
             --time-zone "Asia/Tokyo" \
             --http-method POST \
-            --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-copy:run" \
+            --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-trigger:run" \
             --oauth-service-account-email "$SCHED_SA" \
             --quiet
           rm -f "$err"

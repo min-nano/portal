@@ -1,6 +1,6 @@
 """コピーのジョブ（python -m app.mail_archive.copy_job）。
 
-Cloud Scheduler が週に 1 回起動する。設定のある利用者のうち、前回のコピーから
+起動専用のジョブ（trigger_job.py）が週に 1 回起動する。設定のある利用者のうち、前回のコピーから
 設定の間隔（既定 4 週）がたった人（前回が途中で終わった人は間隔を待たずに）について:
 
   1. 設定したフォルダを読み取り専用で開き、「今日 − 何日」より古いメールのヘッダーを読む
@@ -45,7 +45,7 @@ def not_due_reason(settings: dict, now: datetime) -> str | None:
     if not finished:
         return None
     weeks = settings.get("interval_weeks") or DEFAULT_INTERVAL_WEEKS
-    # Scheduler の起動時刻は少しずれるので、1 日の余裕をみる。
+    # 起動の時刻は少しずれるので、1 日の余裕をみる。
     next_run = finished + timedelta(weeks=weeks) - timedelta(days=1)
     if now >= next_run:
         return None

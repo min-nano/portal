@@ -293,7 +293,7 @@ Hosting は `https://<サイトID>.firebaseapp.com` でも同じアプリを配�
 | `CLERK_PUBLISHABLE_KEY_TEST` | Clerk Publishable Key（**開発インスタンス** `pk_test_...`）。プレビュービルドに埋め込み、プレビュー用バックエンドの `CLERK_ISSUER` もここから導出する | プレビュー |
 | `CANONICAL_HOST` | 本番のカスタムドメイン（例 `portal.example.com`）。`.web.app` へのアクセスをここへリダイレクトし、許可オリジンにも加える。未設定ならどちらも行わない | 本番 |
 | `FIRESTORE_DATABASE` | （任意）共有設定の Firestore データベース名。未設定なら既定の `(default)` | 本番 |
-| `MAIL_ARCHIVE_COPY_SA_EMAIL` / `MAIL_ARCHIVE_DELETE_SA_EMAIL` / `MAIL_ARCHIVE_SCHEDULER_SA_EMAIL` | （任意）メールの取り込みのコピー・削除のジョブと、コピーのジョブを起動する Scheduler の SA。3 つとも置いたときだけジョブと Scheduler を作る（「11. IMAP メール取り込みツール」） | 本番 |
+| `MAIL_ARCHIVE_COPY_SA_EMAIL` / `MAIL_ARCHIVE_DELETE_SA_EMAIL` / `MAIL_ARCHIVE_SCHEDULER_SA_EMAIL` | （任意）メールの取り込みのコピー・削除のジョブと、Scheduler と起動専用のジョブの SA。3 つとも置いたときだけジョブと Scheduler を作る（「11. IMAP メール取り込みツール」） | 本番 |
 | `ANTHROPIC_FEDERATION_RULE_ID` / `ANTHROPIC_ORGANIZATION_ID` / `ANTHROPIC_SERVICE_ACCOUNT_ID` / `ANTHROPIC_WORKSPACE_ID` | PR エージェント（Claude）の WIF。値と作り方は[pr-review.md](pr-review.md) | PR エージェント |
 
 `CLERK_ISSUER` と `CLERK_AUTHORIZED_PARTIES` に対応する変数が無いのは、他の変数から導出しているためです（「ランタイム環境変数の出どころ」参照）。
@@ -484,8 +484,9 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
   --role "projects/$PROJECT_ID/roles/mailArchivePreviewCleaner" \
   --condition "expression=resource.name.startsWith(\"projects/$PROJECT_NUMBER/secrets/imap-password--\"),title=imap-password-only"
 
-# デプロイ用 SA: 本番デプロイのたびにコピーのジョブの Scheduler を作る・そろえる。
-# 読む・作る・変えるだけ（消す・止めるは付けない）。ジョブに Scheduler の SA を付けるので actAs も要る
+# デプロイ用 SA: 本番デプロイのたびに起動専用のジョブの Scheduler を作る・そろえる。
+# 読む・作る・変えるだけ（消す・止めるは付けない）。Scheduler のジョブと起動専用のジョブに Scheduler の SA を
+# 付けるので actAs も要る
 gcloud iam roles create mailArchiveScheduleDeployer --project "$PROJECT_ID" \
   --title "Mail archive schedule deployer" \
   --permissions cloudscheduler.jobs.get,cloudscheduler.jobs.create,cloudscheduler.jobs.update
@@ -525,18 +526,45 @@ gcloud iam service-accounts add-iam-policy-binding "$SCHED_SA" \
 
 次の本番デプロイから、デプロイのたびに次が同じ状態にそろえられます。
 
-* `mail-archive-copy`・`mail-archive-delete` のジョブと、ドライランの `mail-archive-dry-run` のジョブ（削除のジョブの SA で動く）。
+* `mail-archive-copy`・`mail-archive-delete` のジョブと、ドライランの `mail-archive-dry-run` のジョブ（削除のジョブの SA で動く）、
+  起動専用の `mail-archive-trigger` のジョブ（Scheduler の SA で動く）。
   portal-api には `MAIL_ARCHIVE_DELETE_JOB`・`MAIL_ARCHIVE_DRY_RUN_JOB` が渡ります
 * ジョブを起動する権限（`run.invoker`）。削除のジョブは portal-api（承認ボタン）とコピーのジョブ、ドライランのジョブは
-  portal-api（ドライランのボタン）、コピーのジョブは Scheduler の SA が起動できます（付け足すだけで、ほかのメンバーは外しません）
-* コピーのジョブを週 1 回（月曜 3:00 JST）起動する Scheduler のジョブ `mail-archive-copy-weekly`。無ければ作り、あれば同じ設定に
-  そろえます（手で一時停止したものは止まったままです）
+  portal-api（ドライランのボタン）、コピーのジョブと起動専用のジョブは Scheduler の SA が起動できます
+  （付け足すだけで、ほかのメンバーは外しません）
+* 起動専用のジョブを毎時 0 分に起動する Scheduler のジョブ `mail-archive-trigger-hourly`。無ければ作り、あれば同じ設定に
+  そろえます（手で一時停止したものは止まったままです）。起動専用のジョブが、コピーのジョブを週 1 回（月曜 3:00 JST）起動します
 
 以前の手順（ジョブを起動する権限と Scheduler を手で作る）で設定済みの環境は、上の IAM のうちデプロイ用 SA の 2 つを付け、
-`MAIL_ARCHIVE_SCHEDULER_SA_EMAIL` を置けば、手で作ったものはそのままで構いません（次のデプロイで同じ設定にそろえられます）。
+`MAIL_ARCHIVE_SCHEDULER_SA_EMAIL` を置きます。手で付けたジョブを起動する権限はそのままで構いません。手で作った Scheduler の
+ジョブ `mail-archive-copy-weekly` は、下の「起動専用のジョブへの移行」で消します。
 
 利用者ごとの間隔（1・2・4 週）は、コピーのジョブが前回の実行日を見て、その週に処理するかを決めます。
-Scheduler の頻度は週 1 回のままにしてください。
+コピーのジョブの頻度（`deploy.yml` の `MAIL_ARCHIVE_TRIGGERS`）は週 1 回のままにしてください。
+
+#### 起動専用のジョブへの移行
+
+起動専用のジョブを入れる前（Scheduler がコピーのジョブを直接起動していたころ）に設定した環境は、新しい版を最初にデプロイした後に、
+古い Scheduler のジョブを一度だけ手で消します（デプロイ用 SA には消す権限を付けていないため。残すと、コピーのジョブが
+月曜に 2 回起動されます。利用者ごとのロックがあるので同じメールを 2 度入れることはありませんが、無駄に動きます）。
+
+```bash
+gcloud scheduler jobs delete mail-archive-copy-weekly --location asia-northeast1 --project "$PROJECT_ID"
+```
+
+古い `mail-archive-copy-weekly` を一時停止していた（コピーを止めていた）ときは、新しく作る Scheduler のジョブが動いている状態で
+始まってしまうので、デプロイは Scheduler のジョブを作らずに失敗します。止めたまま移すには、デプロイの前に次を行います
+（作った後のデプロイは設定をそろえるだけで、一時停止はそのまま残ります）。
+
+```bash
+SCHED_SA=mail-archive-scheduler@"$PROJECT_ID".iam.gserviceaccount.com
+gcloud scheduler jobs create http mail-archive-trigger-hourly --location asia-northeast1 --project "$PROJECT_ID" \
+  --schedule "0 * * * *" --time-zone "Asia/Tokyo" --http-method POST \
+  --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-trigger:run" \
+  --oauth-service-account-email "$SCHED_SA"
+gcloud scheduler jobs pause mail-archive-trigger-hourly --location asia-northeast1 --project "$PROJECT_ID"
+gcloud scheduler jobs delete mail-archive-copy-weekly --location asia-northeast1 --project "$PROJECT_ID"
+```
 
 * （推奨）IAM と管理 → 監査ログで Secret Manager の「データ読み取り」を有効にすると、パスワードを誰がいつ
   読んだかが残ります
