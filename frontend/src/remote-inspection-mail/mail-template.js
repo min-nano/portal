@@ -89,6 +89,9 @@ function marker(line) {
 // 本文の先頭の空行と、終わりの空白を落とす（先頭の行の字下げは残す）。
 const tidyBody = (part) => [part.rest, ...part.lines].join('\n').replace(/^\n+/, '').trimEnd();
 
+// 終わりの空行を残して、最後の行の終わりの空白だけを落とす。中身が無ければ空。
+const trimLineEnd = (text) => (text.trim() ? text.replace(/[^\S\n]+$/, '') : '');
+
 /**
  * 雛形のテキストを、メールの件名と本文、予定の件名と本文に分ける。
  * 書かれていないものは空。
@@ -120,7 +123,11 @@ export function splitTemplate(text) {
     subject: mailSubject ? mailSubject.rest.trim() : '',
     body: mailBody ? tidyBody(mailBody) : '',
     eventSubject: eventSubject ? eventSubject.rest.trim() : '',
-    eventBody: eventBody ? tidyBody(eventBody).trimStart() : '',
+    // 予定の本文は、終わりの空行を雛形のとおりに残す（Teams が本文の後ろに会議の案内を
+    // 書き足すので、その前に空ける行を雛形で決められるように）。
+    eventBody: eventBody
+      ? trimLineEnd([eventBody.rest, ...eventBody.lines].join('\n').trimStart())
+      : '',
   };
 }
 
@@ -146,11 +153,13 @@ export function composeMail(templateText, resolve) {
  * 雛形と値から、Teams 会議の予定の件名と本文を作る。雛形に書かれていないものは空。
  *
  * 本文では、差し込む名前だけの行で、値がどれも空だったもの（携帯の番号が無い、など）は
- * 行ごと消す。
+ * 行ごと消す。終わりの空行は雛形のとおりに残す。
  */
 export function composeEvent(templateText, resolve) {
   const { eventSubject, eventBody } = splitTemplate(templateText);
-  const body = eventBody
+  // 終わりの空行は、雛形の終わりにあった数だけ付け直す（値の無い行を消してできた空行は残さない）。
+  const ending = '\n'.repeat(/\n*$/.exec(eventBody)[0].length);
+  const filledBody = eventBody
     .split('\n')
     .flatMap((line) => {
       const filled = fillPlaceholders(line, resolve);
@@ -159,6 +168,7 @@ export function composeEvent(templateText, resolve) {
     })
     .join('\n')
     .trim();
+  const body = filledBody ? filledBody + ending : '';
   return {
     subject: fillPlaceholders(eventSubject, resolve).replace(/\s*\n\s*/g, ' ').trim(),
     body,

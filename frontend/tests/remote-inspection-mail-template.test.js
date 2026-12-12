@@ -39,7 +39,7 @@ describe('雛形の読み方', () => {
       subject: 'ご案内 {{物件名}}',
       body: '{{宛名}} 様\nメールの件名：これは本文の行',
       eventSubject: '予定 {{物件名}}',
-      eventBody: '{{物件名}}\n{{住所}}',
+      eventBody: '{{物件名}}\n{{住所}}\n',
     });
   });
 
@@ -101,6 +101,9 @@ describe('予定の件名と本文', () => {
       body: 'P-1 見本邸\n見本工務店 見本 花子\n03-0000-0000\nメール: a@example.com, b@example.com\n\n連絡 1\n連絡 2',
     });
     expect(composeEvent(TEMPLATE, scope({})).body).toBe('メール:');
+    // 終わりの空行は雛形のとおりに残す（Teams が後ろに書き足す会議の案内との間を空ける）。
+    expect(composeEvent('予定の本文：{{連絡欄}}\n\n', scope({ 連絡欄: 'A' })).body).toBe('A\n\n');
+    expect(composeEvent('予定の本文：{{連絡欄}}\n\n', scope({})).body).toBe('');
     // 件名は 1 行（値の改行は空白にする）。
     expect(composeEvent('予定の件名：{{連絡欄}}', scope({ 連絡欄: 'A\n B' })).subject).toBe('A B');
   });
