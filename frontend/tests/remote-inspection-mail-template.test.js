@@ -5,7 +5,6 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_SUBJECT,
   PLACEHOLDERS,
   addMinutes,
   buildFields,
@@ -16,7 +15,7 @@ import {
   formatMeetingId,
   inspectionKind,
   mailtoUrl,
-  missingMailMarkers,
+  missingMarkers,
   splitAddresses,
   splitTemplate,
   unknownPlaceholders,
@@ -54,32 +53,22 @@ describe('雛形の読み方', () => {
     });
   });
 
-  it('メールの件名が無い・空なら、物件名と日時の入った既定の件名。無いものは空や null', () => {
-    expect(splitTemplate('メールの本文：本文だけ\n')).toEqual({
-      subject: DEFAULT_SUBJECT,
-      body: '本文だけ',
-      eventSubject: null,
-      eventBody: null,
-    });
-    expect(splitTemplate('メールの件名：\n予定の件名：\n予定の本文：\n')).toEqual({
-      subject: DEFAULT_SUBJECT,
-      body: '',
-      eventSubject: null,
-      eventBody: '',
-    });
+  it('書かれていない・空の件名と本文は空（決まった文は入れない）', () => {
+    const empty = { subject: '', body: '', eventSubject: '', eventBody: '' };
+    expect(splitTemplate('メールの件名：\n予定の件名：\n予定の本文：\n')).toEqual(empty);
     // 区切りの行が無ければ、何も読まない（前の版の「件名：」も区切りではない）。
-    expect(splitTemplate('件名：x\n本文')).toMatchObject({ subject: DEFAULT_SUBJECT, body: '' });
-    expect(splitTemplate(null).body).toBe('');
-    expect(DEFAULT_SUBJECT).toContain('{{物件名}}');
-    expect(DEFAULT_SUBJECT).toContain('{{検査日時}}');
+    expect(splitTemplate('件名：x\n本文')).toEqual(empty);
+    expect(splitTemplate(null)).toEqual(empty);
   });
 });
 
 describe('区切りの行の確かめ', () => {
-  it('メールの件名・本文の区切りの行が無ければ知らせる', () => {
-    expect(missingMailMarkers('メールの件名：a\r\nメールの本文：b')).toEqual([]);
-    expect(missingMailMarkers('件名：a\nメールの本文:')).toEqual(['メールの件名']);
-    expect(missingMailMarkers(null)).toEqual(['メールの件名', 'メールの本文']);
+  it('雛形に無い区切りの行を知らせる', () => {
+    expect(
+      missingMarkers('メールの件名：a\r\nメールの本文：b\r\n予定の件名：c\r\n予定の本文：d')
+    ).toEqual([]);
+    expect(missingMarkers('件名：a\nメールの本文:\n予定の本文：')).toEqual(['メールの件名', '予定の件名']);
+    expect(missingMarkers(null)).toEqual(['メールの件名', 'メールの本文', '予定の件名', '予定の本文']);
   });
 });
 
@@ -118,8 +107,8 @@ describe('予定の件名と本文', () => {
     expect(composeEvent('予定の件名：{{連絡欄}}', buildFields({ memo: 'A\n B' })).subject).toBe('A B');
   });
 
-  it('雛形に書かれていなければ null（画面が決まった件名・本文にする）', () => {
-    expect(composeEvent('メールの件名：x\nメールの本文：本文', buildFields({}))).toEqual({ subject: null, body: null });
+  it('雛形に書かれていなければ空', () => {
+    expect(composeEvent('メールの件名：x\nメールの本文：本文', buildFields({}))).toEqual({ subject: '', body: '' });
   });
 
   it('検査種別は、工程の名前に含まれる最初の呼び名', () => {

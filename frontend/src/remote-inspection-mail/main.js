@@ -23,7 +23,7 @@ import {
   composeEvent,
   composeMail,
   mailtoUrl,
-  missingMailMarkers,
+  missingMarkers,
   splitAddresses,
   unknownPlaceholders,
 } from './mail-template.js';
@@ -81,10 +81,10 @@ async function loadTemplate(notify = warn) {
     if (status.configured) {
       const { text } = await apiGet(`${TOOL_API}/template/text`);
       state.templateText = text;
-      const missing = missingMailMarkers(text);
+      const missing = missingMarkers(text);
       if (missing.length) {
         notify(
-          `雛形に「${missing.join('：」「')}：」の行がありません` +
+          `雛形に「${missing.join('：」「')}：」の行がないので、その件名・本文は空になります` +
             '（区切りの行の書き方は、ツールの説明書の「雛形」をご覧ください）'
         );
       }
@@ -334,7 +334,10 @@ function recipients() {
 /** 入力が変わるたびに、件名・本文・リンクを作り直す。 */
 function updateMail() {
   const event = eventContent(formValues());
-  $('eventPreview').textContent = `${event.subject}\n\n${event.body}`;
+  $('eventPreview').textContent =
+    event.subject || event.body
+      ? `${event.subject}\n\n${event.body}`
+      : '雛形の「予定の件名：」「予定の本文：」から作ります。';
   const link = $('mailLink');
   const note = $('mailNote');
   if (state.templateText === null) {
@@ -356,6 +359,8 @@ function updateMail() {
   $('copyBtn').disabled = false;
 
   const notes = [];
+  if (!mail.subject) notes.push('件名が空です（雛形の「メールの件名：」）。');
+  if (!mail.body) notes.push('本文が空です（雛形の「メールの本文：」）。');
   if (!form.joinUrl) notes.push('Teams 会議のリンクがまだ入っていません。');
   if (url.length > LONG_MAILTO) {
     notes.push(
@@ -429,24 +434,13 @@ async function saveMicrosoft() {
 }
 
 /**
- * Teams 会議の予定に書く件名と本文。雛形の「予定の件名：」「予定の本文：」から作り、
- * 書かれていなければ決まったもの（検査名と物件名の件名、物件名と住所の本文）にする。
+ * Teams 会議の予定に書く件名と本文。雛形の「予定の件名：」「予定の本文：」から作る
+ * （決まった文は入れない。雛形が無ければ空）。
  */
 function eventContent(form) {
-  const fromTemplate =
-    state.templateText === null
-      ? { subject: null, body: null }
-      : composeEvent(state.templateText, buildFields(form));
-  return {
-    // 雛形の件名が空になったとき（物件名がまだ無い、など）も、決まった件名にする。
-    subject:
-      fromTemplate.subject ||
-      ['リモート検査', form.inspectionName && `（${form.inspectionName}）`, ' ', form.propertyName]
-        .filter(Boolean)
-        .join('')
-        .trim(),
-    body: fromTemplate.body ?? [form.propertyName, form.address].filter(Boolean).join('\n'),
-  };
+  return state.templateText === null
+    ? { subject: '', body: '' }
+    : composeEvent(state.templateText, buildFields(form));
 }
 
 async function createMeeting() {
@@ -456,6 +450,16 @@ async function createMeeting() {
     times = eventTimes(form.date, form.time, form.durationMinutes);
   } catch (error) {
     showMessage(error.message, 'red');
+    return;
+  }
+  const content = eventContent(form);
+  if (!content.subject) {
+    showMessage(
+      state.templateText === null
+        ? '雛形が設定されていないので、予定の件名がありません。タイトル右の「設定」で雛形を選んでください。'
+        : '予定の件名が空です。雛形の「予定の件名：」の行と、差し込む値を確かめてください。',
+      'red'
+    );
     return;
   }
   if (
@@ -470,7 +474,7 @@ async function createMeeting() {
   status.textContent = 'Teams 会議を作っています…';
   try {
     const event = {
-      ...eventContent(form),
+      ...content,
       start: times.start,
       end: times.end,
     };

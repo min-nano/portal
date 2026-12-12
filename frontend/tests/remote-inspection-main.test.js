@@ -10,8 +10,18 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const TEMPLATE =
-  'メールの件名：ご案内（{{物件名}} {{検査日時}}）\nメールの本文：\n{{宛名}} 様\n{{会議URL}}\nID {{会議ID}} / {{パスコード}}';
+const TEMPLATE = [
+  'メールの件名：ご案内（{{物件名}} {{検査日時}}）',
+  'メールの本文：',
+  '{{宛名}} 様',
+  '{{会議URL}}',
+  'ID {{会議ID}} / {{パスコード}}',
+  '予定の件名：リモート検査（{{検査名}}） {{物件名}}',
+  '予定の本文：{{物件名}}',
+  '{{住所}}',
+].join('\n');
+// 雛形のメールの部分（予定の部分を差し替えるテスト用）。
+const MAIL_PART = TEMPLATE.slice(0, TEMPLATE.indexOf('\n予定の'));
 const FIXTURE = readFileSync(resolve('tests/fixtures/inspection-page.html'), 'utf8');
 const RULES = readFileSync(resolve('tests/fixtures/inspection-rules.txt'), 'utf8');
 
@@ -137,10 +147,16 @@ describe('準備', () => {
     expect(message()).toContain('{{物件}}、{{日時}}');
   });
 
-  it('雛形にメールの区切りの行が無ければ知らせる', async () => {
-    answers['/template/text'] = { text: '件名：前の版の書き方\n本文' };
+  it('雛形に区切りの行が無ければ知らせ、件名と本文は空にする', async () => {
+    answers['/template/text'] = { text: '件名：前の版の書き方\n予定の本文：x' };
     await open();
-    expect(message()).toContain('雛形に「メールの件名：」「メールの本文：」の行がありません');
+    expect(message()).toContain(
+      '雛形に「メールの件名：」「メールの本文：」「予定の件名：」の行がないので、その件名・本文は空になります'
+    );
+    expect($('subject').value).toBe('');
+    expect($('body').value).toBe('');
+    expect($('mailNote').textContent).toContain('件名が空です（雛形の「メールの件名：」）。');
+    expect($('mailNote').textContent).toContain('本文が空です（雛形の「メールの本文：」）。');
   });
 
   it('雛形が読めなければ、理由を出す', async () => {
@@ -532,19 +548,24 @@ describe('Teams 会議', () => {
     expect(ids()[1]).not.toBe(ids()[0]);
   });
 
-  it('検査名が無ければ、件名は物件名だけ', async () => {
-    $('inspectionName').value = '';
+  it('予定の件名が空なら、会議を作らずに知らせる', async () => {
+    answers['/template/text'] = { text: `${MAIL_PART}\n予定の件名：{{検査種別}}` };
+    answers['/reader'] = { configured: false };
+    await open();
+    expect($('eventPreview').textContent).toBe('雛形の「予定の件名：」「予定の本文：」から作ります。');
+    $('date').value = '2026-12-04';
+    $('time').value = '10:30';
     $('teamsBtn').click();
     await flush();
-    await flush();
-    expect(mocks.createMeeting.mock.calls[0][0].subject).toBe('リモート検査 （仮称）見本町一丁目 計画');
+    expect(mocks.createMeeting).not.toHaveBeenCalled();
+    expect(message()).toContain('予定の件名が空です。雛形の「予定の件名：」の行と、差し込む値を確かめてください。');
   });
 
   it('雛形に予定の件名と本文があれば、それで予定を作る（画面にも見せる）', async () => {
     answers['/template/text'] = {
       fileName: '案内文の雛形',
       text: [
-        TEMPLATE,
+        MAIL_PART,
         '予定の件名：リモート{{検査種別}}検査 {{物件名}}',
         '予定の本文：',
         '{{物件ID}} {{物件名}}',
@@ -574,22 +595,15 @@ describe('Teams 会議', () => {
     expect(mocks.createMeeting.mock.calls[0][0]).toMatchObject({ subject, body });
   });
 
-  it('雛形の予定の件名が空になったら、決まった件名にする', async () => {
-    answers['/template/text'] = { fileName: '案内文の雛形', text: `${TEMPLATE}\n予定の件名：{{検査種別}}` };
-    answers['/reader'] = { configured: false };
-    await open();
-    $('propertyName').value = '見本邸';
-    $('mailForm').dispatchEvent(new Event('input'));
-    expect($('eventPreview').textContent).toBe('リモート検査 見本邸\n\n見本邸');
-  });
-
-  it('雛形が無くても、決まった件名と本文を見せる', async () => {
+  it('雛形が無ければ、会議を作らずに雛形を選ぶよう知らせる', async () => {
     answers['/template'] = { configured: false };
     await open();
     await choosePage(FIXTURE);
-    expect($('eventPreview').textContent).toBe(
-      'リモート検査（第2回検査（構造［躯体］）） （仮称）見本町一丁目 計画\n\n（仮称）見本町一丁目 計画\n架空県見本市見本町一丁目２番３'
-    );
+    expect($('eventPreview').textContent).toBe('雛形の「予定の件名：」「予定の本文：」から作ります。');
+    $('teamsBtn').click();
+    await flush();
+    expect(mocks.createMeeting).not.toHaveBeenCalled();
+    expect(message()).toContain('雛形が設定されていないので、予定の件名がありません。');
   });
 });
 

@@ -16,7 +16,7 @@
 //   - 「〇〇の件名：」の行の残りが件名、「〇〇の本文：」の行（の残り）から次の区切りの行
 //     （この 4 つのどれか）の手前までが本文。メール（メールの〜）と Teams 会議の予定
 //     （予定の〜）の 2 組。最初の区切りの行より前は読まない（メモに使える）
-//   - メールの件名と、予定の件名・本文が無ければ決まったものにする
+//   - 書かれていない件名・本文は空（決まった文は入れない。画面が知らせる）
 //   - {{名前}} を差し込む値に置き換える（名前は PLACEHOLDERS）
 //
 // 文面そのものは公開リポジトリに置かないので、ここには書かない。
@@ -44,15 +44,12 @@ export const PLACEHOLDERS = Object.freeze({
   パスコード: 'passcode',
 });
 
-// 件名の行が無い雛形の件名。件名には物件名と時刻を入れる。
-export const DEFAULT_SUBJECT = 'リモート検査のご案内（{{物件名}} {{検査日時}}）';
-
-// 区切りの行。
+// 区切りの行（[読み取った結果での名前, 行の見出し, 形]）。
 const MARKERS = [
-  ['mailSubject', /^\s*メールの件名\s*[:：]\s*(.*)$/],
-  ['mailBody', /^\s*メールの本文\s*[:：]\s*(.*)$/],
-  ['eventSubject', /^\s*予定の件名\s*[:：]\s*(.*)$/],
-  ['eventBody', /^\s*予定の本文\s*[:：]\s*(.*)$/],
+  ['mailSubject', /^\s*メールの件名\s*[:：]\s*(.*)$/, 'メールの件名'],
+  ['mailBody', /^\s*メールの本文\s*[:：]\s*(.*)$/, 'メールの本文'],
+  ['eventSubject', /^\s*予定の件名\s*[:：]\s*(.*)$/, '予定の件名'],
+  ['eventBody', /^\s*予定の本文\s*[:：]\s*(.*)$/, '予定の本文'],
 ];
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
@@ -69,7 +66,7 @@ const tidyBody = (part) => [part.rest, ...part.lines].join('\n').replace(/^\n+/,
 
 /**
  * 雛形のテキストを、メールの件名と本文、予定の件名と本文に分ける。
- * 予定の件名・本文が書かれていなければ null。
+ * 書かれていないものは空。
  *
  * Drive がテキストに書き出したものは先頭に BOM が付き、改行が CRLF なので
  * 揃えてから読む。
@@ -95,19 +92,19 @@ export function splitTemplate(text) {
   const { mailSubject, mailBody, eventSubject, eventBody } = parts;
 
   return {
-    subject: (mailSubject && mailSubject.rest.trim()) || DEFAULT_SUBJECT,
+    subject: mailSubject ? mailSubject.rest.trim() : '',
     body: mailBody ? tidyBody(mailBody) : '',
-    eventSubject: (eventSubject && eventSubject.rest.trim()) || null,
-    eventBody: eventBody ? tidyBody(eventBody).trimStart() : null,
+    eventSubject: eventSubject ? eventSubject.rest.trim() : '',
+    eventBody: eventBody ? tidyBody(eventBody).trimStart() : '',
   };
 }
 
-/** 雛形に無い、メールの区切りの行（「メールの件名」「メールの本文」）。 */
-export function missingMailMarkers(text) {
+/** 雛形に無い区切りの行の見出し（「メールの件名」など）。 */
+export function missingMarkers(text) {
   const lines = String(text || '').split(/\r?\n/);
-  return MARKERS.filter(([kind]) => kind.startsWith('mail'))
-    .filter(([, pattern]) => !lines.some((line) => pattern.test(line)))
-    .map(([kind]) => (kind === 'mailSubject' ? 'メールの件名' : 'メールの本文'));
+  return MARKERS.filter(([, pattern]) => !lines.some((line) => pattern.test(line))).map(
+    ([, , label]) => label
+  );
 }
 
 /** 雛形に書かれているのに、差し込めない名前（書き間違い）。 */
@@ -204,30 +201,24 @@ export function composeMail(templateText, fields) {
 }
 
 /**
- * 雛形と値から、Teams 会議の予定の件名と本文を作る。雛形に書かれていないものは null。
+ * 雛形と値から、Teams 会議の予定の件名と本文を作る。雛形に書かれていないものは空。
  *
  * 本文では、差し込む名前だけの行で、値がどれも空だったもの（携帯の番号が無い、など）は
  * 行ごと消す。
  */
 export function composeEvent(templateText, fields) {
   const { eventSubject, eventBody } = splitTemplate(templateText);
-  const body =
-    eventBody === null
-      ? null
-      : eventBody
-          .split('\n')
-          .flatMap((line) => {
-            const filled = fillPlaceholders(line, fields);
-            const onlyNames = line.trim() !== '' && line.replace(PLACEHOLDER, '').trim() === '';
-            return onlyNames && filled.trim() === '' ? [] : [filled];
-          })
-          .join('\n')
-          .trim();
+  const body = eventBody
+    .split('\n')
+    .flatMap((line) => {
+      const filled = fillPlaceholders(line, fields);
+      const onlyNames = line.trim() !== '' && line.replace(PLACEHOLDER, '').trim() === '';
+      return onlyNames && filled.trim() === '' ? [] : [filled];
+    })
+    .join('\n')
+    .trim();
   return {
-    subject:
-      eventSubject === null
-        ? null
-        : fillPlaceholders(eventSubject, fields).replace(/\s*\n\s*/g, ' ').trim(),
+    subject: fillPlaceholders(eventSubject, fields).replace(/\s*\n\s*/g, ' ').trim(),
     body,
   };
 }
