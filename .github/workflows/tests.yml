@@ -288,8 +288,11 @@ jobs:
     # Claude（PR エージェント）による自動レビュー。レビューの中身は Anthropic 公式の
     # code-review プラグイン（`/code-review:code-review`）の手順に任せる。何を見るか・
     # どの指摘を捨てるかはプラグインが決める（並列のエージェントで CLAUDE.md 準拠と
-    # バグを見て、確信度の低い指摘を捨てる）。書き足すのは、手順の最初の見極めで
-    # 止まってよい場合を「閉じている・下書き」に絞ることだけ（claude-review.mjs）。
+    # バグを見て、確信度の低い指摘を捨てる）。書き足すのは、手順の 1（レビューするか
+    # どうかの見極め。止まってよいのは「閉じている・下書き」だけで、スクリプトが起動時に
+    # 確かめる）と 2（CLAUDE.md の場所の洗い出し）を済ませた結果と、サブエージェントを
+    # 手順が指定するモデルで起動すること（指揮役は Sonnet。手順の 3・4 を飛ばしたら
+    # 投稿させない）だけ（claude-review.mjs）。
     # リポジトリ固有の観点は CLAUDE.md に書けば、プラグインがそれに照らして見る。
     #
     # プラグインは Claude Agent SDK で動かす（.github/scripts/claude-review.mjs）。
@@ -297,8 +300,13 @@ jobs:
     # クレジットの対象外のため使わない（Agent SDK は対象）。
     #
     # API は Claude Platform を Workload Identity Federation（WIF）で使う。GitHub の
-    # OIDC トークンを短命の Anthropic トークンに交換するので、API キー（Secrets）は
-    # 持たない。コメントと判定は GITHUB_TOKEN（github-actions[bot]）の名義で付く。
+    # OIDC トークンを短命の Anthropic トークンに交換するので、API キーは持たない。
+    # API のクレジットが足りないときだけ、Secret の CLAUDE_CODE_OAUTH_TOKEN（あれば）で
+    # やり直す。コメントと判定は GITHUB_TOKEN（github-actions[bot]）の名義で付く。
+    #
+    # Claude には GitHub を読ませない（PR のコメントや issue は、公開リポジトリでは
+    # 誰でも書ける）。レビューに要る PR のタイトルと説明・前回までの指摘は
+    # claude-review.mjs が取って指示に入れ、Claude に渡す環境から GITHUB_TOKEN を外す。
     #
     # 無駄打ちを防ぐため、下書きの間はレビューしない。運用は
     #
@@ -490,6 +498,10 @@ jobs:
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
           # ルールが 1 つのワークスペースだけを対象にしているなら空でよい。
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          # API のクレジットが足りないときだけ使う（無ければ空）。CLI は OAuth トークンを
+          # WIF より優先するので、CLI が読む名前（CLAUDE_CODE_OAUTH_TOKEN）では渡さない。
+          # claude-review.mjs が、やり直すときだけ CLI に渡す。
+          CLAUDE_REVIEW_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
