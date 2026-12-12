@@ -19,6 +19,8 @@ const RULES = Object.freeze({
   住所: ['labels.address', 'label'],
   会社名: ['labels.contactCompany', 'label'],
   担当者名: ['labels.contactName', 'label'],
+  担当者TEL: ['labels.contactTel', 'label'],
+  担当者携帯TEL: ['labels.contactMobile', 'label'],
   宛先: ['emailLabel', 'regex'],
   連絡欄: ['memo', 'css'],
   本人: ['me', 'regex'],
@@ -27,6 +29,8 @@ const RULES = Object.freeze({
   検査員: ['rows.inspector', 'css'],
   リモート検査: ['rows.remote', 'css'],
   リモート検査の印: ['rows.remoteMark', 'text'],
+  // 検査の呼び名（「配筋、躯体、防水」）。工程の名前に含まれる最初のものが {{検査種別}}。
+  検査種別: ['kinds', 'list'],
 });
 
 export const RULE_NAMES = Object.freeze(Object.keys(RULES));
@@ -35,7 +39,7 @@ const KIND_NAMES = { css: 'CSS セレクタ', regex: '正規表現' };
 
 /** 何も読まない設定（設定が無いとき）。 */
 export function emptyRules() {
-  return { labels: {}, emailLabel: null, memo: '', me: null, rows: {} };
+  return { labels: {}, emailLabel: null, memo: '', me: null, rows: {}, kinds: [] };
 }
 
 // Google ドキュメントは、打った引用符を飾りの引用符（“ ” ‘ ’）に変えることがある。
@@ -50,6 +54,7 @@ function check(kind, value, fragment) {
     return value;
   }
   if (kind === 'regex') return new RegExp(value);
+  if (kind === 'list') return value.split(/[、，,\s]+/).filter(Boolean);
   return value;
 }
 

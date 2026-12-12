@@ -39,6 +39,11 @@ describe('見本のページ', () => {
     expect(page.contactCompany).toBe('株式会社　見本工務店');
   });
 
+  it('担当者の電話番号（固定と携帯）', () => {
+    expect(page.contactTel).toBe('555-0101');
+    expect(page.contactMobile).toBe('555-0102');
+  });
+
   it('サインインしている検査員の名前', () => {
     expect(page.inspector).toBe('検査　太郎');
   });

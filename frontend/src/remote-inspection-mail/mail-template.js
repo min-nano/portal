@@ -8,7 +8,14 @@
 //   {{宛名}} 様
 //   …本文…
 //
+//   予定の件名：リモート{{検査種別}}検査 {{物件名}}
+//   予定の本文：
+//   {{物件ID}} {{物件名}}
+//   …
+//
 //   - 最初の「件名：」（「件名:」でもよい）の行が件名、その後ろが本文
+//   - 「予定の件名：」の行と「予定の本文：」の行から後ろは、Teams 会議の予定に書く件名と
+//     本文（メールの本文には入れない）。無ければ決まった件名・本文にする
 //   - {{名前}} を差し込む値に置き換える（名前は PLACEHOLDERS）
 //
 // 文面そのものは公開リポジトリに置かないので、ここには書かない。
@@ -25,6 +32,11 @@ export const PLACEHOLDERS = Object.freeze({
   終了時刻: 'endTime',
   宛名: 'contactName',
   会社名: 'contactCompany',
+  担当者TEL: 'contactTel',
+  担当者携帯TEL: 'contactMobile',
+  宛先: 'to',
+  連絡欄: 'memo',
+  検査種別: 'inspectionKind',
   検査員: 'inspector',
   会議URL: 'joinUrl',
   会議ID: 'meetingId',
@@ -35,26 +47,54 @@ export const PLACEHOLDERS = Object.freeze({
 export const DEFAULT_SUBJECT = 'リモート検査のご案内（{{物件名}} {{検査日時}}）';
 
 const SUBJECT_LINE = /^\s*件名\s*[:：]\s*(.*)$/;
+const EVENT_SUBJECT_LINE = /^\s*予定の件名\s*[:：]\s*(.*)$/;
+const EVENT_BODY_LINE = /^\s*予定の本文\s*[:：]\s*(.*)$/;
+const isEventLine = (line) => EVENT_SUBJECT_LINE.test(line) || EVENT_BODY_LINE.test(line);
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
 /**
- * 雛形のテキストを件名と本文に分ける。
+ * 雛形のテキストを、メールの件名と本文、予定の件名と本文に分ける。
+ * 予定の件名・本文が書かれていなければ null。
  *
  * Drive がテキストに書き出したものは先頭に BOM が付き、改行が CRLF なので
  * 揃えてから読む。
  */
 export function splitTemplate(text) {
   const lines = String(text || '')
-    .replace(/^﻿/, '')
+    .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')
     .split('\n');
-  const index = lines.findIndex((line) => SUBJECT_LINE.test(line));
-  if (index < 0) {
-    return { subject: DEFAULT_SUBJECT, body: lines.join('\n').trim() };
+  // 予定の行から後ろはメールに入れない。
+  const eventStart = lines.findIndex(isEventLine);
+  const mailLines = eventStart < 0 ? lines : lines.slice(0, eventStart);
+  const eventLines = eventStart < 0 ? [] : lines.slice(eventStart);
+
+  const index = mailLines.findIndex((line) => SUBJECT_LINE.test(line));
+  const mail =
+    index < 0
+      ? { subject: DEFAULT_SUBJECT, body: mailLines.join('\n').trim() }
+      : {
+          subject: SUBJECT_LINE.exec(mailLines[index])[1].trim() || DEFAULT_SUBJECT,
+          body: mailLines
+            .slice(index + 1)
+            .join('\n')
+            .replace(/^\n+/, '')
+            .trimEnd(),
+        };
+
+  const subjectLine = eventLines.find((line) => EVENT_SUBJECT_LINE.test(line));
+  const eventSubject = subjectLine ? EVENT_SUBJECT_LINE.exec(subjectLine)[1].trim() : '';
+  // 予定の本文は「予定の本文：」の行（の残り）から、次の予定の行か終わりまで。
+  const bodyIndex = eventLines.findIndex((line) => EVENT_BODY_LINE.test(line));
+  let eventBody = null;
+  if (bodyIndex >= 0) {
+    const rest = eventLines.slice(bodyIndex + 1);
+    const end = rest.findIndex(isEventLine);
+    eventBody = [EVENT_BODY_LINE.exec(eventLines[bodyIndex])[1], ...(end < 0 ? rest : rest.slice(0, end))]
+      .join('\n')
+      .trim();
   }
-  const subject = SUBJECT_LINE.exec(lines[index])[1].trim();
-  const body = lines.slice(index + 1).join('\n').replace(/^\n+/, '').trimEnd();
-  return { subject: subject || DEFAULT_SUBJECT, body };
+  return { ...mail, eventSubject: eventSubject || null, eventBody };
 }
 
 /** 雛形に書かれているのに、差し込めない名前（書き間違い）。 */
@@ -102,6 +142,12 @@ export function formatMeetingId(id) {
   return digits.replace(/(\d{3})(?=\d)/g, '$1 ');
 }
 
+/** 工程の名前に含まれる、最初の検査の呼び名（「第2回検査（構造［躯体］）」→「躯体」）。 */
+export function inspectionKind(name, kinds) {
+  const text = name || '';
+  return (kinds || []).find((kind) => text.includes(kind)) || '';
+}
+
 /**
  * 画面の入力から、差し込む値を組み立てる。
  *
@@ -122,6 +168,11 @@ export function buildFields(form) {
     endTime,
     contactName: form.contactName || '',
     contactCompany: form.contactCompany || '',
+    contactTel: form.contactTel || '',
+    contactMobile: form.contactMobile || '',
+    to: (form.to || []).join(', '),
+    memo: form.memo || '',
+    inspectionKind: inspectionKind(form.inspectionName, form.kinds),
     inspector: form.inspector || '',
     joinUrl: form.joinUrl || '',
     meetingId: formatMeetingId(form.meetingId),
@@ -136,6 +187,35 @@ export function composeMail(templateText, fields) {
     // 件名は 1 行（改行が入るとメールの作成画面で切れる）。
     subject: fillPlaceholders(subject, fields).replace(/\s*\n\s*/g, ' ').trim(),
     body: fillPlaceholders(body, fields),
+  };
+}
+
+/**
+ * 雛形と値から、Teams 会議の予定の件名と本文を作る。雛形に書かれていないものは null。
+ *
+ * 本文では、差し込む名前だけの行で、値がどれも空だったもの（携帯の番号が無い、など）は
+ * 行ごと消す。
+ */
+export function composeEvent(templateText, fields) {
+  const { eventSubject, eventBody } = splitTemplate(templateText);
+  const body =
+    eventBody === null
+      ? null
+      : eventBody
+          .split('\n')
+          .flatMap((line) => {
+            const filled = fillPlaceholders(line, fields);
+            const onlyNames = line.trim() !== '' && line.replace(PLACEHOLDER, '').trim() === '';
+            return onlyNames && filled.trim() === '' ? [] : [filled];
+          })
+          .join('\n')
+          .trim();
+  return {
+    subject:
+      eventSubject === null
+        ? null
+        : fillPlaceholders(eventSubject, fields).replace(/\s*\n\s*/g, ' ').trim(),
+    body,
   };
 }
 

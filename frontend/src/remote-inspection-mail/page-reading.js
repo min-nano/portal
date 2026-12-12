@@ -233,6 +233,8 @@ export function readInspectionPage(html, { rules, today = new Date(), parser = n
     address: valueAfterLabel(doc, labels.address),
     contactCompany: valueAfterLabel(doc, labels.contactCompany),
     contactName: nameFromMemo(memo) || valueAfterLabel(doc, labels.contactName),
+    contactTel: valueAfterLabel(doc, labels.contactTel),
+    contactMobile: valueAfterLabel(doc, labels.contactMobile),
     memo,
     inspector: me,
     inspections: rows,

@@ -20,6 +20,7 @@ import { RULE_NAMES, parseReadingRules } from './reading-rules.js';
 import {
   LONG_MAILTO,
   buildFields,
+  composeEvent,
   composeMail,
   mailtoUrl,
   splitAddresses,
@@ -237,6 +238,8 @@ function applyPage(page) {
   $('address').value = page.address;
   $('contactName').value = page.contactName;
   $('contactCompany').value = page.contactCompany;
+  $('contactTel').value = page.contactTel;
+  $('contactMobile').value = page.contactMobile;
   $('inspector').value = page.inspector;
   state.propertyId = page.propertyId;
 
@@ -298,6 +301,11 @@ function formValues() {
     durationMinutes: Number($('duration').value),
     contactName: $('contactName').value.trim(),
     contactCompany: $('contactCompany').value.trim(),
+    contactTel: $('contactTel').value.trim(),
+    contactMobile: $('contactMobile').value.trim(),
+    to: recipients().to,
+    memo: $('memo').textContent,
+    kinds: state.rules ? state.rules.kinds : [],
     inspector: $('inspector').value.trim(),
     joinUrl: $('joinUrl').value.trim(),
     meetingId: $('meetingId').value,
@@ -317,6 +325,8 @@ function recipients() {
 
 /** 入力が変わるたびに、件名・本文・リンクを作り直す。 */
 function updateMail() {
+  const event = eventContent(formValues());
+  $('eventPreview').textContent = `${event.subject}\n\n${event.body}`;
   const link = $('mailLink');
   const note = $('mailNote');
   if (state.templateText === null) {
@@ -410,11 +420,25 @@ async function saveMicrosoft() {
   }
 }
 
-function eventSubject(form) {
-  return ['リモート検査', form.inspectionName && `（${form.inspectionName}）`, ' ', form.propertyName]
-    .filter(Boolean)
-    .join('')
-    .trim();
+/**
+ * Teams 会議の予定に書く件名と本文。雛形の「予定の件名：」「予定の本文：」から作り、
+ * 書かれていなければ決まったもの（検査名と物件名の件名、物件名と住所の本文）にする。
+ */
+function eventContent(form) {
+  const fromTemplate =
+    state.templateText === null
+      ? { subject: null, body: null }
+      : composeEvent(state.templateText, buildFields(form));
+  return {
+    // 雛形の件名が空になったとき（物件名がまだ無い、など）も、決まった件名にする。
+    subject:
+      fromTemplate.subject ||
+      ['リモート検査', form.inspectionName && `（${form.inspectionName}）`, ' ', form.propertyName]
+        .filter(Boolean)
+        .join('')
+        .trim(),
+    body: fromTemplate.body ?? [form.propertyName, form.address].filter(Boolean).join('\n'),
+  };
 }
 
 async function createMeeting() {
@@ -438,8 +462,7 @@ async function createMeeting() {
   status.textContent = 'Teams 会議を作っています…';
   try {
     const event = {
-      subject: eventSubject(form),
-      body: [form.propertyName, form.address].filter(Boolean).join('\n'),
+      ...eventContent(form),
       start: times.start,
       end: times.end,
     };

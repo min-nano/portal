@@ -9,10 +9,12 @@ import {
   PLACEHOLDERS,
   addMinutes,
   buildFields,
+  composeEvent,
   composeMail,
   fillPlaceholders,
   formatDate,
   formatMeetingId,
+  inspectionKind,
   mailtoUrl,
   splitAddresses,
   splitTemplate,
@@ -22,7 +24,12 @@ import {
 describe('雛形の読み方', () => {
   it('最初の「件名：」の行が件名、その後ろ（先頭の空行を除く）が本文', () => {
     const text = '﻿メモ\r\n件名：ご案内 {{物件名}}\r\n\r\n\r\n本文 1\r\n本文 2\r\n\r\n';
-    expect(splitTemplate(text)).toEqual({ subject: 'ご案内 {{物件名}}', body: '本文 1\n本文 2' });
+    expect(splitTemplate(text)).toEqual({
+      subject: 'ご案内 {{物件名}}',
+      body: '本文 1\n本文 2',
+      eventSubject: null,
+      eventBody: null,
+    });
   });
 
   it('半角のコロンでもよい', () => {
@@ -30,11 +37,87 @@ describe('雛形の読み方', () => {
   });
 
   it('件名の行が無い・空なら、物件名と日時の入った既定の件名', () => {
-    expect(splitTemplate('\n本文だけ\n')).toEqual({ subject: DEFAULT_SUBJECT, body: '本文だけ' });
+    expect(splitTemplate('\n本文だけ\n')).toMatchObject({ subject: DEFAULT_SUBJECT, body: '本文だけ' });
     expect(splitTemplate('件名：\n本文').subject).toBe(DEFAULT_SUBJECT);
     expect(splitTemplate(null).body).toBe('');
     expect(DEFAULT_SUBJECT).toContain('{{物件名}}');
     expect(DEFAULT_SUBJECT).toContain('{{検査日時}}');
+  });
+
+  it('「予定の件名：」「予定の本文：」から後ろは予定の件名と本文で、メールには入れない', () => {
+    const text = [
+      '件名：ご案内',
+      '本文',
+      '',
+      '予定の件名：リモート{{検査種別}}検査 {{物件名}}',
+      '予定の本文：{{物件ID}} {{物件名}}',
+      '{{会社名}}',
+      '',
+    ].join('\r\n');
+    expect(splitTemplate(text)).toEqual({
+      subject: 'ご案内',
+      body: '本文',
+      eventSubject: 'リモート{{検査種別}}検査 {{物件名}}',
+      eventBody: '{{物件ID}} {{物件名}}\n{{会社名}}',
+    });
+  });
+
+  it('予定の本文が先でも、件名の行の手前までが本文。件名の行が無いメールでも分ける', () => {
+    expect(splitTemplate('本文だけ\n予定の本文:\nA\nB\n予定の件名: 件\nあと')).toEqual({
+      subject: DEFAULT_SUBJECT,
+      body: '本文だけ',
+      eventSubject: '件',
+      eventBody: 'A\nB',
+    });
+    // 片方だけ・空の件名なら、無いほうは null。
+    expect(splitTemplate('件名：x\n予定の件名：')).toMatchObject({ eventSubject: null, eventBody: null });
+    expect(splitTemplate('予定の本文：\n')).toMatchObject({ eventSubject: null, eventBody: '' });
+  });
+});
+
+describe('予定の件名と本文', () => {
+  const TEMPLATE = [
+    '件名：ご案内',
+    '予定の件名：リモート{{検査種別}}検査 {{物件名}}',
+    '予定の本文：',
+    '{{物件ID}} {{物件名}}',
+    '{{会社名}} {{宛名}}',
+    '{{担当者TEL}}',
+    '{{担当者携帯TEL}}',
+    'メール: {{宛先}}',
+    '',
+    '{{連絡欄}}',
+  ].join('\n');
+
+  it('値を差し込み、値の無い差し込みだけの行は消す（空行と、文字のある行は残す）', () => {
+    const fields = buildFields({
+      propertyName: '見本邸',
+      propertyId: 'P-1',
+      inspectionName: '第2回検査（構造［躯体］）',
+      kinds: ['配筋', '躯体', '防水'],
+      contactCompany: '見本工務店',
+      contactName: '見本 花子',
+      contactTel: '03-0000-0000',
+      to: ['a@example.com', 'b@example.com'],
+      memo: '連絡 1\n連絡 2',
+    });
+    expect(composeEvent(TEMPLATE, fields)).toEqual({
+      subject: 'リモート躯体検査 見本邸',
+      body: 'P-1 見本邸\n見本工務店 見本 花子\n03-0000-0000\nメール: a@example.com, b@example.com\n\n連絡 1\n連絡 2',
+    });
+    expect(composeEvent(TEMPLATE, buildFields({})).body).toBe('メール:');
+    // 件名は 1 行（値の改行は空白にする）。
+    expect(composeEvent('予定の件名：{{連絡欄}}', buildFields({ memo: 'A\n B' })).subject).toBe('A B');
+  });
+
+  it('雛形に書かれていなければ null（画面が決まった件名・本文にする）', () => {
+    expect(composeEvent('件名：x\n本文', buildFields({}))).toEqual({ subject: null, body: null });
+  });
+
+  it('検査種別は、工程の名前に含まれる最初の呼び名', () => {
+    expect(inspectionKind('第1回検査（基礎配筋）', ['配筋', '躯体'])).toBe('配筋');
+    expect(inspectionKind('図書確認', ['配筋', '躯体'])).toBe('');
+    expect(inspectionKind(undefined, undefined)).toBe('');
   });
 });
 
@@ -85,6 +168,11 @@ describe('値の組み立て', () => {
       endTime: '12:00',
       contactName: '見本 花子',
       contactCompany: '見本工務店',
+      contactTel: '',
+      contactMobile: '',
+      to: '',
+      memo: '',
+      inspectionKind: '',
       inspector: '検査 太郎',
       joinUrl: 'https://teams.example/meet',
       meetingId: '123 456 789 012',

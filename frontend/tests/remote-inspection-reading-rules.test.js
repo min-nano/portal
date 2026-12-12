@@ -19,6 +19,8 @@ describe('読み取りの設定', () => {
         '住所：所在地',
         '会社名：施工会社',
         '担当者名：担当者',
+        '担当者TEL：電話',
+        '担当者携帯TEL：携帯',
         '宛先：^通知先\\d+$',
         '連絡欄：.notes-body',
         '本人：ログイン中：(\\S+)', // 区切りは最初のコロン
@@ -27,6 +29,7 @@ describe('読み取りの設定', () => {
         '検査員：td.step-who span',
         'リモート検査：td.step-remote',
         'リモート検査の印：○',
+        '検査種別：配筋、躯体,防水 外観', // 区切りは読点・カンマ・空白
       ].join('\r\n')
     );
     expect(unknown).toEqual([]);
@@ -37,7 +40,10 @@ describe('読み取りの設定', () => {
       address: '所在地',
       contactCompany: '施工会社',
       contactName: '担当者',
+      contactTel: '電話',
+      contactMobile: '携帯',
     });
+    expect(rules.kinds).toEqual(['配筋', '躯体', '防水', '外観']);
     expect(rules.emailLabel.test('通知先12')).toBe(true);
     expect(rules.memo).toBe('.notes-body');
     expect(rules.me.exec('ログイン中：検査')[1]).toBe('検査');

@@ -185,6 +185,8 @@ describe('保存したページを読む', () => {
     expect($('propertyName').value).toBe('（仮称）見本町一丁目 計画');
     expect($('address').value).toBe('架空県見本市見本町一丁目２番３');
     expect($('contactName').value).toBe('見本 花子');
+    expect($('contactTel').value).toBe('555-0101');
+    expect($('contactMobile').value).toBe('555-0102');
     expect($('inspector').value).toBe('検査　太郎');
     expect($('inspectionName').value).toBe('第2回検査（構造［躯体］）');
     expect($('date').value).toBe('2026-12-04');
@@ -529,6 +531,58 @@ describe('Teams 会議', () => {
     await flush();
     await flush();
     expect(mocks.createMeeting.mock.calls[0][0].subject).toBe('リモート検査 （仮称）見本町一丁目 計画');
+  });
+
+  it('雛形に予定の件名と本文があれば、それで予定を作る（画面にも見せる）', async () => {
+    answers['/template/text'] = {
+      fileName: '案内文の雛形',
+      text: [
+        TEMPLATE,
+        '予定の件名：リモート{{検査種別}}検査 {{物件名}}',
+        '予定の本文：',
+        '{{物件ID}} {{物件名}}',
+        '{{会社名}} {{宛名}}',
+        '{{担当者携帯TEL}}',
+        '{{宛先}}',
+        '{{連絡欄}}',
+      ].join('\n'),
+    };
+    await open();
+    await choosePage(FIXTURE);
+    $('contactMobile').value = '';
+    $('mailForm').dispatchEvent(new Event('input'));
+    const subject = 'リモート躯体検査 （仮称）見本町一丁目 計画';
+    const body = [
+      '000000000001 （仮称）見本町一丁目 計画',
+      '株式会社　見本工務店 見本 花子',
+      'hanako@example.com',
+      $('memo').textContent,
+    ].join('\n');
+    expect($('eventPreview').textContent).toBe(`${subject}\n\n${body}`);
+    // メールの本文には予定の部分を入れない。
+    expect($('body').value).not.toContain('予定の');
+    $('teamsBtn').click();
+    await flush();
+    await flush();
+    expect(mocks.createMeeting.mock.calls[0][0]).toMatchObject({ subject, body });
+  });
+
+  it('雛形の予定の件名が空になったら、決まった件名にする', async () => {
+    answers['/template/text'] = { fileName: '案内文の雛形', text: `${TEMPLATE}\n予定の件名：{{検査種別}}` };
+    answers['/reader'] = { configured: false };
+    await open();
+    $('propertyName').value = '見本邸';
+    $('mailForm').dispatchEvent(new Event('input'));
+    expect($('eventPreview').textContent).toBe('リモート検査 見本邸\n\n見本邸');
+  });
+
+  it('雛形が無くても、決まった件名と本文を見せる', async () => {
+    answers['/template'] = { configured: false };
+    await open();
+    await choosePage(FIXTURE);
+    expect($('eventPreview').textContent).toBe(
+      'リモート検査（第2回検査（構造［躯体］）） （仮称）見本町一丁目 計画\n\n（仮称）見本町一丁目 計画\n架空県見本市見本町一丁目２番３'
+    );
   });
 });
 

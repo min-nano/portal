@@ -80,6 +80,14 @@
         <label for="contactCompany">会社名</label>
         <div class="field-row"><input type="text" id="contactCompany"></div>
       </div>
+      <div class="field field-narrow">
+        <label for="contactTel">担当者 TEL</label>
+        <div class="field-row"><input type="tel" id="contactTel"></div>
+      </div>
+      <div class="field field-narrow">
+        <label for="contactMobile">担当者 携帯 TEL</label>
+        <div class="field-row"><input type="tel" id="contactMobile"></div>
+      </div>
       <div class="field">
         <label for="inspector">検査員</label>
         <div class="field-row"><input type="text" id="inspector"></div>
@@ -102,6 +110,10 @@
       </span>
     </div>
     <p id="teamsStatus" class="hint"></p>
+    <details class="memo">
+      <summary>予定に書く件名と本文</summary>
+      <pre id="eventPreview"></pre>
+    </details>
     <div class="field-grid">
       <div class="field">
         <label for="joinUrl">会議のリンク</label>
