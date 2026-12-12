@@ -6,8 +6,10 @@ import {
   buildPayload,
   describeCopy,
   describeDelete,
+  describeDriveExport,
   describeDryRun,
   describeOldCount,
+  driveFolderUrl,
   dryRunState,
   folderRows,
   formatDateTime,
@@ -74,7 +76,13 @@ describe('保存する中身', () => {
       ageDays: 30,
       intervalWeeks: 2,
       deleteMode: 'auto',
+      driveExport: false,
     });
+  });
+
+  it('Google ドライブへの書き出しは、選んだときだけ真', () => {
+    expect(buildPayload({ ...form, driveExport: 'on' }).driveExport).toBe(true);
+    expect(buildPayload({ ...form, driveExport: 'off' }).driveExport).toBe(false);
   });
 
   it('入れたパスワードは送る', () => {
@@ -198,5 +206,55 @@ describe('ドライランと件数', () => {
       disabled: false,
       hint: '',
     });
+  });
+});
+
+describe('Google ドライブへの書き出し', () => {
+  const done = {
+    finished_at: '2026-12-12T21:00:00Z',
+    since: '2026-12-11',
+    written: 4,
+    already: 10,
+    failed: 0,
+    deleted: 0,
+    incomplete: false,
+    error: null,
+  };
+
+  it('まだ動いていなければ、書き出すときだけそう出す', () => {
+    expect(describeDriveExport(null, true)).toContain('まだ動いていません');
+    expect(describeDriveExport({ started_at: 'x' }, true)).toContain('まだ動いていません');
+    expect(describeDriveExport(null, false)).toBe('');
+    expect(describeDriveExport(null, true, false)).toContain('ジョブが用意されていない');
+    expect(describeDriveExport(null, false, false)).toBe('');
+  });
+
+  it('件数と、失敗・削除・時間切れを出す', () => {
+    expect(describeDriveExport(done, true)).toBe(
+      'Google ドライブへの書き出し（2026-12-13 06:00）: 2026-12-11 からのメールを 4 通書き出し、書き出し済み 10 通'
+    );
+    expect(describeDriveExport({ ...done, failed: 2, deleted: 5, incomplete: true }, true)).toBe(
+      'Google ドライブへの書き出し（2026-12-13 06:00）: 2026-12-11 からのメールを 4 通書き出し、書き出し済み 10 通、' +
+        '失敗 2 件、古いファイル 5 個を削除（時間切れ。残りは次の回に書き出します）'
+    );
+    expect(describeDriveExport({ ...done, error: 'ログインできません' }, true)).toBe(
+      'Google ドライブへの書き出し（2026-12-13 06:00）: 失敗しました（ログインできません）。次の回にやり直します。'
+    );
+  });
+
+  it('やめた後は、古いファイルを消した結果を出す', () => {
+    const stopped = { finished_at: '2026-12-12T21:00:00Z', stopped: true, deleted: 3, error: null };
+    expect(describeDriveExport(stopped, false)).toBe(
+      'Google ドライブへの書き出し（2026-12-13 06:00）: 書き出しをやめたので、古いファイル 3 個を消しました。'
+    );
+    expect(describeDriveExport({ ...stopped, error: '一覧を読めません' }, false)).toBe(
+      'Google ドライブへの書き出し（2026-12-13 06:00）: 古いファイルを消せませんでした（一覧を読めません）。次の回にやり直します。'
+    );
+  });
+
+  it('フォルダの URL は id があるときだけ作る', () => {
+    expect(driveFolderUrl('abc_123')).toBe('https://drive.google.com/drive/folders/abc_123');
+    expect(driveFolderUrl('')).toBe('');
+    expect(driveFolderUrl(undefined)).toBe('');
   });
 });

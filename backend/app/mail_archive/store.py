@@ -4,7 +4,8 @@
 
   <チャンネル>/mail_archive/<メールアドレス>
     { host, username, folders, trash_folder, available_folders, age_days,
-      interval_weeks, delete_mode, password_set, copy: {...}, delete: {...} }
+      interval_weeks, delete_mode, password_set, copy: {...}, delete: {...},
+      drive_export_enabled, drive_export_folder_id, drive_export: {...} }
 
   <チャンネル>/mail_archive_locks/<メールアドレス>
     { kind: "copy" | "delete", until: <期限>, token: <取った実行の印> }   処理中の印（下の acquire）

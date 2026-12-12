@@ -294,6 +294,7 @@ Hosting は `https://<サイトID>.firebaseapp.com` でも同じアプリを配�
 | `CANONICAL_HOST` | 本番のカスタムドメイン（例 `portal.example.com`）。`.web.app` へのアクセスをここへリダイレクトし、許可オリジンにも加える。未設定ならどちらも行わない | 本番 |
 | `FIRESTORE_DATABASE` | （任意）共有設定の Firestore データベース名。未設定なら既定の `(default)` | 本番 |
 | `MAIL_ARCHIVE_COPY_SA_EMAIL` / `MAIL_ARCHIVE_DELETE_SA_EMAIL` / `MAIL_ARCHIVE_SCHEDULER_SA_EMAIL` | （任意）メールの取り込みのコピー・削除のジョブと、コピーのジョブを起動する Scheduler の SA。3 つとも置いたときだけジョブと Scheduler を作る（「11. IMAP メール取り込みツール」） | 本番 |
+| `MAIL_ARCHIVE_EXPORT_SA_EMAIL` | （任意）直近のメールを Google ドライブへ書き出すジョブの SA。上の 3 つとあわせて置いたときだけ、書き出しのジョブと毎日の Scheduler を作る（「11. IMAP メール取り込みツール」の「直近のメールの Google ドライブへの書き出し」） | 本番 |
 | `ANTHROPIC_FEDERATION_RULE_ID` / `ANTHROPIC_ORGANIZATION_ID` / `ANTHROPIC_SERVICE_ACCOUNT_ID` / `ANTHROPIC_WORKSPACE_ID` | PR エージェント（Claude）の WIF。値と作り方は[pr-review.md](pr-review.md) | PR エージェント |
 
 `CLERK_ISSUER` と `CLERK_AUTHORIZED_PARTIES` に対応する変数が無いのは、他の変数から導出しているためです（「ランタイム環境変数の出どころ」参照）。
@@ -540,3 +541,39 @@ Scheduler の頻度は週 1 回のままにしてください。
 
 * （推奨）IAM と管理 → 監査ログで Secret Manager の「データ読み取り」を有効にすると、パスワードを誰がいつ
   読んだかが残ります
+
+### 直近のメールの Google ドライブへの書き出し（任意）
+
+[直近のメールの書き出し](tools/imap-gmail-archive.md#直近のメールの-google-ドライブへの書き出し)を使うときだけ、上に加えて行います。
+書き出しのジョブは、ほかのジョブとは別のサービスアカウントで動かします（Drive に書けるのはこのジョブだけ、Gmail に触れないのもこのジョブだけ）。
+
+```bash
+gcloud services enable drive.googleapis.com --project "$PROJECT_ID"
+gcloud iam service-accounts create mail-archive-export --project "$PROJECT_ID"
+EXPORT_SA=mail-archive-export@"$PROJECT_ID".iam.gserviceaccount.com
+
+# 代理トークン（Drive）に自分で署名する
+gcloud iam service-accounts add-iam-policy-binding "$EXPORT_SA" \
+  --member "serviceAccount:$EXPORT_SA" --role roles/iam.serviceAccountTokenCreator \
+  --project "$PROJECT_ID"
+# 設定を読み、結果を書く
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$EXPORT_SA" --role roles/datastore.user --condition None
+# IMAP のパスワードを読む（imap-password-- で始まるシークレットだけ）
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$EXPORT_SA" --role roles/secretmanager.secretAccessor \
+  --condition "expression=resource.name.startsWith(\"projects/$PROJECT_NUMBER/secrets/imap-password--\"),title=imap-password-only"
+# デプロイ用 SA がジョブにこの SA を付けられるようにする
+gcloud iam service-accounts add-iam-policy-binding "$EXPORT_SA" \
+  --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser \
+  --project "$PROJECT_ID"
+```
+
+管理コンソールのドメイン全体の委任に、`mail-archive-export` のクライアント ID を
+`https://www.googleapis.com/auth/drive.file` **だけ**で登録します（Gmail のスコープも、`drive` も付けない）。
+`drive.file` では、このジョブが作ったファイルとフォルダにしか触れません。
+
+最後にリポジトリ変数 `MAIL_ARCHIVE_EXPORT_SA_EMAIL` に `EXPORT_SA` のメールを置きます（上の 3 つの変数も要ります）。
+次の本番デプロイから、ジョブ `mail-archive-drive-export` と、それを毎日 6:00 JST に起動する Scheduler のジョブ
+`mail-archive-drive-export-daily`（Scheduler の SA は上と同じ）が、デプロイのたびにそろえられます。
+各利用者が画面の「直近のメールの Google ドライブへの書き出し」を「する」にすると、翌朝から書き出されます。

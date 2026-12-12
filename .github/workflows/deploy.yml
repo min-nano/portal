@@ -72,6 +72,7 @@ jobs:
           MAIL_ARCHIVE_COPY_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_COPY_SA_EMAIL }}'
           MAIL_ARCHIVE_DELETE_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_DELETE_SA_EMAIL }}'
           MAIL_ARCHIVE_SCHEDULER_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_SCHEDULER_SA_EMAIL }}'
+          MAIL_ARCHIVE_EXPORT_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_EXPORT_SA_EMAIL }}'
         run: |
           # pk_test_ を誤って設定すると、本番が開発（テスト）インスタンスの
           # トークンを受け付けてしまう。本番インスタンスのキーであることを
@@ -121,6 +122,15 @@ jobs:
             env_vars="$env_vars;MAIL_ARCHIVE_DELETE_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-delete"
             env_vars="$env_vars;MAIL_ARCHIVE_DRY_RUN_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-dry-run"
             echo "MAIL_ARCHIVE_JOBS=true" >> "$GITHUB_ENV"
+          fi
+          # 任意。直近のメールの Google ドライブへの書き出しのジョブは、上の 3 つに加えて
+          # MAIL_ARCHIVE_EXPORT_SA_EMAIL を置いたときだけ作る（Scheduler の SA は上と同じものを使う）。
+          if [ -n "$MAIL_ARCHIVE_EXPORT_SA_EMAIL" ]; then
+            .github/scripts/require-vars.sh MAIL_ARCHIVE_COPY_SA_EMAIL MAIL_ARCHIVE_DELETE_SA_EMAIL \
+              MAIL_ARCHIVE_SCHEDULER_SA_EMAIL
+            # portal-api は起動しないが、画面に書き出しの用意があることを出すために渡す。
+            env_vars="$env_vars;MAIL_ARCHIVE_DRIVE_EXPORT_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-drive-export"
+            echo "MAIL_ARCHIVE_EXPORT_JOB=true" >> "$GITHUB_ENV"
           fi
           echo "RUN_ENV_VARS=^;^$env_vars" >> "$GITHUB_ENV"
       - id: auth
@@ -214,6 +224,36 @@ jobs:
           invoker mail-archive-delete "$COPY_SA"
           invoker mail-archive-dry-run "$API_SA"
           invoker mail-archive-copy "$SCHED_SA"
+      - name: Deploy the mail export job
+        # 直近のメールを本人の Google ドライブへ書き出すジョブ（1 日 1 回）。同じイメージで、
+        # ほかのジョブとは別の SA で動かす（domain-wide delegation のスコープは drive.file だけ。
+        # Gmail のスコープは持たない。docs/tools/imap-gmail-archive.md）。
+        # 1 回の処理は 40 分まで（app/mail_archive/drive_export_job.py）なので、タスクの時間の上限は 1 時間。
+        if: env.MAIL_ARCHIVE_JOBS == 'true' && env.MAIL_ARCHIVE_EXPORT_JOB == 'true'
+        env:
+          PROJECT_ID: '${{ vars.PROJECT_ID }}'
+          EXPORT_SA: '${{ vars.MAIL_ARCHIVE_EXPORT_SA_EMAIL }}'
+          SCHED_SA: '${{ vars.MAIL_ARCHIVE_SCHEDULER_SA_EMAIL }}'
+          FIRESTORE_DATABASE: '${{ vars.FIRESTORE_DATABASE }}'
+        run: |
+          image="$(gcloud run services describe portal-api --region asia-northeast1 \
+            --project "$PROJECT_ID" --format='value(spec.template.spec.containers[0].image)')"
+          base="SETTINGS_CHANNEL_PATH=static-channels/production"
+          if [ -n "$FIRESTORE_DATABASE" ]; then
+            base="$base;FIRESTORE_DATABASE=$FIRESTORE_DATABASE"
+          fi
+          gcloud run jobs deploy mail-archive-drive-export \
+            --image "$image" \
+            --region asia-northeast1 \
+            --project "$PROJECT_ID" \
+            --service-account "$EXPORT_SA" \
+            --command python --args=-m,app.mail_archive.drive_export_job \
+            --task-timeout 1h --max-retries 0 \
+            --set-env-vars "^;^$base;DWD_SERVICE_ACCOUNT_EMAIL=$EXPORT_SA" \
+            --quiet
+          gcloud run jobs add-iam-policy-binding mail-archive-drive-export --region asia-northeast1 \
+            --project "$PROJECT_ID" --member "serviceAccount:$SCHED_SA" --role roles/run.invoker \
+            --quiet >/dev/null
       - name: Apply the Artifact Registry cleanup policy
         # ソースデプロイのイメージが溜まり続けないよう、リポジトリの
         # クリーンアップポリシーを artifact-registry/cleanup-policy.json の内容に
@@ -232,7 +272,8 @@ jobs:
             --no-dry-run \
             --quiet
       - name: Set up the mail archive schedule
-        # コピーのジョブを週 1 回（月曜 3:00 JST）起動する Cloud Scheduler のジョブを、デプロイのたびに
+        # コピーのジョブを週 1 回（月曜 3:00 JST）、書き出しのジョブ（あれば）を毎日 6:00 JST に
+        # 起動する Cloud Scheduler のジョブを、デプロイのたびに
         # 無ければ作り、あれば下の設定にそろえる（手で作り忘れたり、ずれたりしないように）。
         # 利用者ごとの間隔（1・2・4 週）はコピーのジョブが決めるので、頻度は週 1 回のまま。
         # デプロイ用 SA には読む・作る・変える権限だけを付ける（消す・止めるは付けない）。
@@ -244,27 +285,36 @@ jobs:
           PROJECT_ID: '${{ vars.PROJECT_ID }}'
           SCHED_SA: '${{ vars.MAIL_ARCHIVE_SCHEDULER_SA_EMAIL }}'
         run: |
-          err="$(mktemp)"
-          if gcloud scheduler jobs describe mail-archive-copy-weekly --location asia-northeast1 \
-              --project "$PROJECT_ID" --format='value(name)' >/dev/null 2>"$err"; then
-            verb=update
-          elif grep -q NOT_FOUND "$err"; then
-            verb=create
-          else
-            cat "$err"
-            echo "::error::Scheduler のジョブ mail-archive-copy-weekly を確かめられませんでした"
-            exit 1
+          # schedule <Scheduler のジョブ名> <cron> <起動する Cloud Run ジョブ名>
+          schedule() {
+            err="$(mktemp)"
+            if gcloud scheduler jobs describe "$1" --location asia-northeast1 \
+                --project "$PROJECT_ID" --format='value(name)' >/dev/null 2>"$err"; then
+              verb=update
+            elif grep -q NOT_FOUND "$err"; then
+              verb=create
+            else
+              cat "$err"
+              echo "::error::Scheduler のジョブ $1 を確かめられませんでした"
+              exit 1
+            fi
+            gcloud scheduler jobs "$verb" http "$1" \
+              --location asia-northeast1 \
+              --project "$PROJECT_ID" \
+              --schedule "$2" \
+              --time-zone "Asia/Tokyo" \
+              --http-method POST \
+              --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-northeast1/jobs/$3:run" \
+              --oauth-service-account-email "$SCHED_SA" \
+              --quiet
+            rm -f "$err"
+          }
+          schedule mail-archive-copy-weekly "0 3 * * 1" mail-archive-copy
+          # Google ドライブへの書き出し（毎朝 6:00 JST。始業前に前日までのメールがそろうように）。
+          # MAIL_ARCHIVE_EXPORT_JOB は、前のステップが GITHUB_ENV に書いたもの。
+          if [ "${MAIL_ARCHIVE_EXPORT_JOB:-}" = true ]; then
+            schedule mail-archive-drive-export-daily "0 6 * * *" mail-archive-drive-export
           fi
-          gcloud scheduler jobs "$verb" http mail-archive-copy-weekly \
-            --location asia-northeast1 \
-            --project "$PROJECT_ID" \
-            --schedule "0 3 * * 1" \
-            --time-zone "Asia/Tokyo" \
-            --http-method POST \
-            --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-copy:run" \
-            --oauth-service-account-email "$SCHED_SA" \
-            --quiet
-          rm -f "$err"
 
   deploy-frontend:
     name: Firebase Hosting + Firestore rules

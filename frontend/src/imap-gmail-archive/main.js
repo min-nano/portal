@@ -5,6 +5,7 @@
 //     （サーバーは Secret Manager にしまい、以後は自分でも読めない。画面にも返らない）
 //   - ドライラン: コピーする予定を、何も書き込まずに数えるジョブを起動する
 //   - IMAP から削除する: 前回のコピーの分の削除を承認し、削除のジョブを起動する
+//   - Google ドライブへの書き出し: 設定で選ぶだけ（1 日 1 回、別のジョブが書き出す）。結果は前回の結果の欄に出す
 //
 // 実際のコピーと削除はサーバーのジョブが行う。入力の組み立てと結果の言い換えは
 // settings-logic.js。
@@ -19,8 +20,10 @@ import {
   buildPayload,
   describeCopy,
   describeDelete,
+  describeDriveExport,
   describeDryRun,
   describeOldCount,
+  driveFolderUrl,
   dryRunState,
   folderRows,
   initialTrash,
@@ -127,6 +130,7 @@ function render(next) {
   $('ageDays').value = view.ageDays;
   $('intervalWeeks').value = String(view.intervalWeeks);
   $('deleteMode').value = view.deleteMode;
+  $('driveExport').value = view.driveExport ? 'on' : 'off';
   available = view.availableFolders;
   countCutoff = null; // 保存済みの一覧には件数が無い
   renderFolders(folderRows(available, view.folders));
@@ -141,6 +145,15 @@ function render(next) {
   renderIssues('copyIssueList', 'copyIssues', view.copy && view.copy.failures);
   $('deleteResult').textContent = describeDelete(view.delete);
   renderIssues('deleteIssueList', 'deleteIssues', view.delete && view.delete.skips);
+  $('driveExportResult').textContent = describeDriveExport(
+    view.driveExportResult,
+    view.driveExport,
+    view.driveExportJobAvailable
+  );
+  const folderUrl = driveFolderUrl(view.driveExportFolderId);
+  $('driveExportLink').href = folderUrl || '#';
+  $('driveExportFolder').hidden = !folderUrl;
+  renderIssues('driveExportIssueList', 'driveExportIssues', view.driveExportResult && view.driveExportResult.failures);
   applyApproveState();
 }
 
@@ -230,6 +243,7 @@ async function save() {
     ageDays: $('ageDays').value,
     intervalWeeks: $('intervalWeeks').value,
     deleteMode: $('deleteMode').value,
+    driveExport: $('driveExport').value,
   });
   render(await apiSendJson(`${TOOL_API}/settings`, 'PUT', payload));
   showMessage('保存しました。次のコピーはサーバーのジョブが行います。', 'green');

@@ -11,6 +11,9 @@ Cloud Run ジョブが行う（app/mail_archive/。設計は docs/tools/imap-gma
   POST   /approve     前回のコピーの分の削除を承認し、削除のジョブを起動する
   POST   /dry-run     ドライラン（コピーする予定の確認。何も書き込まない）を依頼し、そのジョブを起動する
 
+設定には、直近のメールを本人の Google ドライブへ 1 日 1 回書き出すかどうか（driveExport）も
+含む。書き出しは別のジョブが行う（app/mail_archive/drive_export_job.py）。
+
 設定はいつもサインインした本人の分だけを読み書きする（URL や本文で人を選ばない）。
 保存した後のパスワードは、portal-api には読めない（Secret Manager の版を読む権限を
 持たない）。画面にも返さない。
@@ -68,8 +71,12 @@ def _view(settings: dict) -> dict:
         "copy": _jsonable(settings.get("copy")),
         "delete": _jsonable(settings.get("delete")),
         "dryRun": _jsonable(settings.get("dry_run")),
+        "driveExport": bool(settings.get("drive_export_enabled")),
+        "driveExportResult": _jsonable(settings.get("drive_export")),
+        "driveExportFolderId": settings.get("drive_export_folder_id") or "",
         "deleteJobAvailable": bool(jobs.delete_job_name()),
         "dryRunJobAvailable": bool(jobs.dry_run_job_name()),
+        "driveExportJobAvailable": bool(jobs.drive_export_job_name()),
     }
 
 
@@ -222,6 +229,9 @@ def save_settings(body: dict = Body(default={}), user: User = Depends(require_in
     interval = _choice(body, "intervalWeeks", INTERVALS, 4, "コピーの間隔は 1・2・4 週から選んでください。")
     delete_mode = _choice(body, "deleteMode", DELETE_MODES, "manual", "削除の承認は「手動」か「自動」から選んでください。")
     age_days = _age_days(body)
+    drive_export = body.get("driveExport", bool(current.get("drive_export_enabled")))
+    if not isinstance(drive_export, bool):
+        raise ToolError("Google ドライブへの書き出しは、する・しないで選んでください。")
 
     if password:
         available = _list_folders(host, username, password)
@@ -244,6 +254,7 @@ def save_settings(body: dict = Body(default={}), user: User = Depends(require_in
         "age_days": age_days,
         "interval_weeks": interval,
         "delete_mode": delete_mode,
+        "drive_export_enabled": drive_export,
         "password_set": True,
     }
     store.merge(user.email, values)
