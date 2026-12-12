@@ -84,8 +84,9 @@ def copy_user(email: str, settings: dict, now: datetime, deadline: float) -> dic
 def _copy(email, settings, cutoff, deadline, status):
     password = passwords.read_password(email)
     mailbox = imap.connect(settings["host"], settings["username"], password)
+    validity = {}
     try:
-        candidates = common.collect(mailbox, settings["folders"], cutoff, readonly=True)
+        candidates = common.collect(mailbox, settings["folders"], cutoff, readonly=True, validity=validity)
     finally:
         mailbox.logout()
     keyed = [c for c in candidates if c.message.key is not None]
@@ -103,14 +104,15 @@ def _copy(email, settings, cutoff, deadline, status):
         return
     mailbox = imap.connect(settings["host"], settings["username"], password)
     try:
-        _insert(mailbox, session, pending, deadline, status)
+        _insert(mailbox, session, pending, validity, deadline, status)
     finally:
         mailbox.logout()
 
 
-def _insert(mailbox, session, pending, deadline, status):
+def _insert(mailbox, session, pending, validity, deadline, status):
     inserted = defaultdict(list)  # 照合キー -> この回に取り込んだメールの大きさ
     opened = None
+    renumbered = set()  # つなぎ直した後に UID が振り直されていたフォルダ
     for candidate in pending:
         if time.monotonic() > deadline:
             status["incomplete"] = True
@@ -121,10 +123,17 @@ def _insert(mailbox, session, pending, deadline, status):
         if any(matching.sizes_match(message.size, size) for size in inserted[message.key]):
             status["already"] += 1
             continue
+        name = candidate.folder["name"]
         try:
-            if opened != candidate.folder["name"]:
-                mailbox.open(candidate.folder["name"], readonly=True)
-                opened = candidate.folder["name"]
+            if opened != name and name not in renumbered:
+                # ヘッダーを読んだ後に UID が振り直されていたら、別のメールを取り込まないよう、
+                # そのフォルダは取り込まない（次の回に読み直す）。
+                if mailbox.open(name, readonly=True) != validity[name]:
+                    renumbered.add(name)
+                    status["incomplete"] = True  # 間隔を待たずに、次の回に読み直す
+                opened = name
+            if name in renumbered:
+                raise imap.ImapError("フォルダの UID が振り直されたので、次の回に取り込みます")
             raw = mailbox.fetch_raw(message.uid)
             gmail.insert(session, raw, labels_for(candidate))
         except PortalError as e:

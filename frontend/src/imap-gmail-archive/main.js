@@ -205,7 +205,8 @@ async function approve() {
   ) {
     return;
   }
-  render(await apiSendJson(`${TOOL_API}/approve`, 'POST', {}));
+  // 確かめた日付を送り、その間にコピーが動いて境目が変わっていたらサーバーが断る。
+  render(await apiSendJson(`${TOOL_API}/approve`, 'POST', { cutoff }));
   showMessage('削除を承認し、削除のジョブを起動しました。結果はこの画面に出ます。', 'green');
 }
 

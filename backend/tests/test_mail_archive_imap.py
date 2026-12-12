@@ -252,8 +252,11 @@ class FakeSSL(FakeConn):
     fail_connect = False
     fail_login = False
 
+    fail_addresses = set()
+
     def __init__(self, host, address, ssl_context=None, timeout=None):
-        if FakeSSL.fail_connect:
+        FakeSSL.tried.append(address)
+        if FakeSSL.fail_connect or address in FakeSSL.fail_addresses:
             raise OSError("refused")
         super().__init__()
         self.args = (host, address, timeout)
@@ -269,6 +272,8 @@ class FakeSSL(FakeConn):
 @pytest.fixture
 def fake_ssl(monkeypatch):
     FakeSSL.instances = []
+    FakeSSL.tried = []
+    FakeSSL.fail_addresses = set()
     FakeSSL.fail_connect = FakeSSL.fail_login = False
     monkeypatch.setattr(imap, "_PinnedSSL", FakeSSL)
     fake_dns(monkeypatch, ["17.42.251.41"])
@@ -342,3 +347,31 @@ def test_the_pinned_class_passes_tls_settings_to_imaplib(monkeypatch):
     conn = imap._PinnedSSL("imap.mail.me.com", "17.42.251.41", ssl_context="ctx", timeout=60)
     assert conn._address == "17.42.251.41"
     assert seen == {"host": "imap.mail.me.com", "port": 993, "ssl_context": "ctx", "timeout": 60}
+
+
+def test_connect_tries_ipv4_first_and_falls_back(fake_ssl, monkeypatch):
+    fake_dns(monkeypatch, ["2603:1046::1", "40.99.1.1", "40.99.1.2"])
+    fake_ssl.fail_addresses = {"40.99.1.1"}
+    imap.connect("imap.example.com", "me", "pw")
+    assert fake_ssl.tried == ["40.99.1.1", "40.99.1.2"]
+    assert fake_ssl.instances[-1].args[1] == "40.99.1.2"
+    fake_ssl.tried = []
+    fake_ssl.fail_addresses = {"40.99.1.1", "40.99.1.2"}
+    with pytest.raises(ImapError, match="接続できませんでした"):
+        imap.connect("imap.example.com", "me", "pw")
+    assert fake_ssl.tried == ["40.99.1.1", "40.99.1.2"]  # 試すのは 2 つまで
+
+
+def test_a_connection_lost_right_after_login_is_a_readable_error(fake_ssl, monkeypatch):
+    def lost(conn):
+        raise imaplib.IMAP4.abort("EOF")
+
+    monkeypatch.setattr(imap, "Mailbox", lost)
+    closed = []
+    monkeypatch.setattr(FakeSSL, "shutdown", lambda self: closed.append(self), raising=False)
+    with pytest.raises(ImapError, match="接続が切れました"):
+        imap.connect("imap.mail.me.com", "me", "pw")
+    assert closed == [fake_ssl.instances[-1]]
+    monkeypatch.setattr(FakeSSL, "shutdown", lambda self: (_ for _ in ()).throw(OSError("x")), raising=False)
+    with pytest.raises(ImapError, match="接続が切れました"):
+        imap.connect("imap.mail.me.com", "me", "pw")

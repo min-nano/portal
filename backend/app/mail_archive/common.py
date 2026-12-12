@@ -43,11 +43,19 @@ def error_text(error: Exception) -> str:
     return f"予期しない失敗（{type(error).__name__}: {error}）"[:500]
 
 
-def collect(mailbox: imap.Mailbox, folders: list[dict], cutoff: date, readonly: bool) -> list[Candidate]:
-    """設定したフォルダの、cutoff より前（INTERNALDATE）のメールのヘッダーを読む。"""
+def collect(
+    mailbox: imap.Mailbox, folders: list[dict], cutoff: date, readonly: bool, validity: dict | None = None
+) -> list[Candidate]:
+    """設定したフォルダの、cutoff より前（INTERNALDATE）のメールのヘッダーを読む。
+
+    validity を渡すと、フォルダ名 -> UIDVALIDITY を書き込む（つなぎ直した後に、UID が
+    同じメールを指していることを確かめるため）。
+    """
     found = []
     for folder in folders:
-        mailbox.open(folder["name"], readonly=readonly)
+        opened = mailbox.open(folder["name"], readonly=readonly)
+        if validity is not None:
+            validity[folder["name"]] = opened
         uids = mailbox.search_before(cutoff)
         found.extend(Candidate(folder, m) for m in mailbox.fetch_headers(uids))
     return found

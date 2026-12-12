@@ -270,14 +270,26 @@ def _parse_fetch(data) -> list[Message]:
     return messages
 
 
+_MAX_ADDRESSES = 2
+
+
 def connect(host: str, username: str, password: str) -> Mailbox:
-    """TLS（993 番）で接続してログインする。接続のたびに接続先を確かめ直し、確かめた IP へつなぐ。"""
+    """TLS（993 番）で接続してログインする。接続のたびに接続先を確かめ直し、確かめた IP へつなぐ。
+
+    確かめたアドレスを IPv4 から順に、_MAX_ADDRESSES 個まで試す（Cloud Run は既定で IPv6 の
+    外向きの通信ができない。試す数を絞るのは、応答の無いアドレスが続いたときに画面を待たせすぎないため）。
+    """
     host = validate_host(host)
-    address = _global_addresses(host)[0]
-    try:
-        conn = _PinnedSSL(host, address, ssl_context=ssl.create_default_context(), timeout=TIMEOUT_SECONDS)
-    except (OSError, imaplib.IMAP4.error) as e:
-        raise ImapError(f"IMAP サーバー {host} に接続できませんでした（{e}）。") from None
+    addresses = sorted(_global_addresses(host), key=lambda a: (":" in a, a))[:_MAX_ADDRESSES]
+    conn = None
+    for address in addresses:
+        try:
+            conn = _PinnedSSL(host, address, ssl_context=ssl.create_default_context(), timeout=TIMEOUT_SECONDS)
+            break
+        except (OSError, imaplib.IMAP4.error) as e:
+            error = e
+    if conn is None:
+        raise ImapError(f"IMAP サーバー {host} に接続できませんでした（{error}）。") from None
     try:
         conn.login(username, password)
     except imaplib.IMAP4.error:
@@ -288,4 +300,11 @@ def connect(host: str, username: str, password: str) -> Mailbox:
         raise ImapError(
             "IMAP にログインできませんでした。ユーザー名とアプリ用パスワードを確かめてください。", 400
         ) from None
-    return Mailbox(conn)
+    try:
+        return Mailbox(conn)
+    except (OSError, imaplib.IMAP4.error) as e:
+        try:
+            conn.shutdown()
+        except Exception:
+            pass  # 切れた接続を閉じるだけなので、失敗しても構わない
+        raise ImapError(f"IMAP サーバー {host} との接続が切れました（{e}）。") from None

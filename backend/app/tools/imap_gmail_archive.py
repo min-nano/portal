@@ -106,7 +106,10 @@ def _list_folders(host: str, username: str, password: str, count_before: date | 
     """
     mailbox = imap.connect(host, username, password)
     try:
-        folders = mailbox.folders()
+        try:
+            folders = mailbox.folders()
+        except (imaplib.IMAP4.error, OSError) as e:
+            raise imap.ImapError(f"IMAP のフォルダの一覧を読めませんでした（{e}）。") from None
         views = _folder_views(folders)
         if count_before is not None:
             _count_old(mailbox, folders, views, count_before)
@@ -255,7 +258,7 @@ def delete_settings(user: User = Depends(require_internal_user)):
 
 
 @router.post("/approve")
-def approve_delete(user: User = Depends(require_internal_user)):
+def approve_delete(body: dict = Body(default={}), user: User = Depends(require_internal_user)):
     """前回のコピーで対象にした日付より前のメールの削除を承認し、削除のジョブを起動する。
 
     ジョブを起動できなくても承認は残す（画面のボタンは承認済みでも押せるので、もう一度
@@ -271,6 +274,10 @@ def approve_delete(user: User = Depends(require_internal_user)):
         raise ToolError("まだコピーが終わっていないので、削除を承認できません。", 409)
     if copy.get("error"):
         raise ToolError("前回のコピーが失敗したので、削除を承認できません。", 409)
+    # 画面で確かめた日付と、いま承認する日付が同じこと（画面を開いている間にコピーが動くと、
+    # 境目が新しくなり、確かめたより多くのメールを消してしまう）。
+    if body.get("cutoff") != copy["cutoff"]:
+        raise ToolError("画面を開いている間にコピーが動きました。読み込み直して、日付を確かめてから承認してください。", 409)
     store.merge(
         user.email,
         # incomplete を下ろすのは、時間切れの続きを待っている表示に戻すため。

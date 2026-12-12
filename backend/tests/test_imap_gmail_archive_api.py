@@ -57,6 +57,7 @@ def env(monkeypatch):
         docs = {}
         secrets = {}
         connects = []
+        mailboxes = []
         login_error = None
         started = 0
         dry_runs = 0
@@ -69,7 +70,8 @@ def env(monkeypatch):
         e.connects.append((host, username, password))
         if e.login_error:
             raise ImapError(e.login_error, 400)
-        return FakeMailbox()
+        e.mailboxes.append(FakeMailbox())
+        return e.mailboxes[-1]
 
     monkeypatch.setattr(imap, "connect", connect)
     monkeypatch.setattr(store, "get", lambda email: dict(e.docs.get(email, {})))
@@ -258,7 +260,7 @@ def finished_copy(**overrides):
 
 def test_approve_records_the_cutoff_and_starts_the_delete_job(client, env):
     env.docs[TEST_EMAIL] = {"host": "h", "copy": finished_copy()}
-    resp = client.post(f"{URL}/approve")
+    resp = client.post(f"{URL}/approve", json={"cutoff": "2026-11-12"})
     assert resp.status_code == 200
     view = resp.json()
     assert view["delete"]["approved_cutoff"] == "2026-11-12"
@@ -269,10 +271,10 @@ def test_approve_records_the_cutoff_and_starts_the_delete_job(client, env):
 
 
 def test_approve_needs_a_finished_successful_copy(client, env):
-    resp = client.post(f"{URL}/approve")
+    resp = client.post(f"{URL}/approve", json={"cutoff": "2026-11-12"})
     assert resp.status_code == 409 and "まだコピーが終わっていない" in resp.json()["error"]
     env.docs[TEST_EMAIL] = {"copy": finished_copy(error="ログインできません")}
-    resp = client.post(f"{URL}/approve")
+    resp = client.post(f"{URL}/approve", json={"cutoff": "2026-11-12"})
     assert resp.status_code == 409 and "失敗した" in resp.json()["error"]
     assert env.started == 0
 
@@ -280,7 +282,7 @@ def test_approve_needs_a_finished_successful_copy(client, env):
 def test_approval_is_kept_when_the_job_cannot_start(client, env):
     env.docs[TEST_EMAIL] = {"copy": finished_copy()}
     env.job_error = "削除のジョブを起動できませんでした。"
-    resp = client.post(f"{URL}/approve")
+    resp = client.post(f"{URL}/approve", json={"cutoff": "2026-11-12"})
     assert resp.status_code == 503
     assert env.docs[TEST_EMAIL]["delete"]["approved_cutoff"] == "2026-11-12"
 
@@ -289,7 +291,7 @@ def test_without_a_delete_job_the_page_is_told(client, env, monkeypatch):
     monkeypatch.delenv("MAIL_ARCHIVE_DELETE_JOB")
     assert client.get(f"{URL}/settings").json()["deleteJobAvailable"] is False
     env.docs[TEST_EMAIL] = {"copy": finished_copy()}
-    resp = client.post(f"{URL}/approve")
+    resp = client.post(f"{URL}/approve", json={"cutoff": "2026-11-12"})
     assert resp.status_code == 409 and "削除のジョブが無い" in resp.json()["error"]
     assert "delete" not in env.docs[TEST_EMAIL]  # 動かない承認は残さない
 
@@ -370,3 +372,23 @@ def test_connection_without_a_valid_age_skips_the_counts(client, env, monkeypatc
     result = _counts(client, monkeypatch, FOLDERS, ageDays=0)
     assert result["cutoff"] is None
     assert all("oldCount" not in f for f in result["folders"])
+
+
+def test_approve_refuses_a_cutoff_that_changed_since_the_page_was_shown(client, env):
+    env.docs[TEST_EMAIL] = {"copy": finished_copy(cutoff="2026-11-29")}
+    for body in ({"cutoff": "2026-11-12"}, {}):
+        resp = client.post(f"{URL}/approve", json=body)
+        assert resp.status_code == 409 and "読み込み直して" in resp.json()["error"]
+    assert "delete" not in env.docs[TEST_EMAIL] and env.started == 0
+
+
+def test_a_failing_folder_list_is_a_readable_error(client, env, monkeypatch):
+    import imaplib
+
+    def broken(self):
+        raise imaplib.IMAP4.abort("socket error: EOF")
+
+    monkeypatch.setattr(FakeMailbox, "folders", broken)
+    resp = client.post(f"{URL}/connection", json={"host": "h.example.com", "username": "me", "password": "pw"})
+    assert resp.status_code == 502 and "フォルダの一覧を読めませんでした" in resp.json()["error"]
+    assert env.mailboxes[-1].logged_out  # 失敗しても接続は閉じる

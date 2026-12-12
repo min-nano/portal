@@ -21,6 +21,8 @@ from datetime import UTC, datetime, timedelta
 
 from . import common, copy_job, gmail, imap, matching, passwords, store
 
+_PASSES = 3
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -90,6 +92,17 @@ def _dry_run(email, settings, cutoff, deadline, status):
 
 def run() -> int:
     deadline = time.monotonic() + common.time_budget_seconds()
+    # 数えている間にもう一度押された依頼は、ほかに起動するものが無いので、この実行の中で
+    # 数え直す（何度も押され続けても終わるよう、回数に上限を設ける）。
+    for _ in range(_PASSES):
+        if not _run_once(deadline):
+            break
+    return 0
+
+
+def _run_once(deadline: float) -> bool:
+    """依頼のある利用者を 1 巡する。処理中にもう一度押された依頼を残したら True。"""
+    again = False
     for email, listed in store.list_users():
         if not pending(listed):
             continue
@@ -108,20 +121,21 @@ def run() -> int:
             status = dry_run_user(email, settings, _now(), deadline)
             status["requested_at"] = requested
             # 処理中にもう一度押されていたら、その依頼は残す（次の起動で数え直す）。
-            again = (store.get(email).get("dry_run") or {}).get("requested_at")
-            if again != requested:
+            latest = (store.get(email).get("dry_run") or {}).get("requested_at")
+            if latest != requested:
                 status["pending"] = True
-                status["requested_at"] = again
+                status["requested_at"] = latest
             if not store.update_existing(email, {"dry_run": status}):
                 print(f"{email}: 処理中に設定が消されたので、結果を書きませんでした")
                 continue
+            again = again or status["pending"]
             print(
                 f"{email}: to_copy={status['to_copy']} already={status['already']} "
                 f"deletable={status['deletable']} error={status['error']}"
             )
         finally:
             store.release(email, token)
-    return 0
+    return again
 
 
 if __name__ == "__main__":  # pragma: no cover

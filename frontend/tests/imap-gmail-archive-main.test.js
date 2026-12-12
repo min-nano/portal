@@ -197,7 +197,7 @@ describe('保存済みの設定', () => {
     mocks.send.mockResolvedValueOnce(savedView({ delete: { approved_cutoff: '2026-11-12' } }));
     await click('approveBtn');
     expect(window.confirm.mock.calls[0][0]).toContain('2026-11-12 より前のメール');
-    expect(mocks.send).toHaveBeenCalledWith(`${API}/approve`, 'POST', {});
+    expect(mocks.send).toHaveBeenCalledWith(`${API}/approve`, 'POST', { cutoff: '2026-11-12' });
     expect($('deleteResult').textContent).toContain('承認しました');
     expect($('approveBtn').disabled).toBe(false); // ジョブが動かなかったときのために、もう一度押せる
     expect($('approveHint').textContent).toContain('承認済み');

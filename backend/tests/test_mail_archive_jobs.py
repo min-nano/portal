@@ -657,12 +657,36 @@ def test_dry_run_skips_users_not_requested_locked_changed_deleted_or_late(world,
     assert world.released == ["changed@example.co.jp", "gone@example.co.jp"]
 
 
-def test_a_dry_run_requested_again_meanwhile_stays_pending(world, monkeypatch):
+def test_copy_skips_a_folder_renumbered_after_reading_gmail(world):
+    world.mailbox = FakeMailbox({"Sent Messages": [mail(1, key("a")), mail(2, key("b"))], "Archive": []})
+    world.mailbox.validity_after = 8  # つなぎ直した後に開くと、UIDVALIDITY が変わっている
+    world.users = {EMAIL: SETTINGS}
+    copy_job.run()
+    status = world.merged[0][1]["copy"]
+    assert world.inserted == [] and world.mailbox.raw_fetches == []
+    assert status["failed"] == 2 and status["copied"] == 0
+    assert status["incomplete"]  # 間隔を待たずに次の回で読み直す
+    assert status["failures"][0]["reason"] == "フォルダの UID が振り直されたので、次の回に取り込みます"
+    assert world.mailbox.opened.count(("Sent Messages", True)) == 2  # 振り直しが分かった後は開き直さない
+
+
+def test_a_dry_run_requested_again_is_counted_again_in_the_same_run(world, monkeypatch):
     world.mailbox = FakeMailbox({"Sent Messages": [], "Archive": []})
-    world.users = {EMAIL: REQUESTED}
     later = NOW + timedelta(minutes=5)
-    reads = iter([REQUESTED, {**REQUESTED, "dry_run": {"pending": True, "requested_at": later}}])
+    again = {**REQUESTED, "dry_run": {"pending": True, "requested_at": later}}
+    world.users = {EMAIL: REQUESTED}
+    lists = iter([[(EMAIL, REQUESTED)], [(EMAIL, again)]])
+    reads = iter([REQUESTED, again, again, again])
+    monkeypatch.setattr(store, "list_users", lambda: next(lists))
     monkeypatch.setattr(store, "get", lambda email: next(reads))
     dry_run_job.run()
-    status = world.merged[0][1]["dry_run"]
-    assert status["pending"] is True and status["requested_at"] == later
+    assert [m[1]["dry_run"]["pending"] for m in world.merged] == [True, False]
+    assert world.merged[1][1]["dry_run"]["requested_at"] == later
+
+
+def test_dry_run_passes_are_limited(world, monkeypatch):
+    world.mailbox = FakeMailbox({"Sent Messages": [], "Archive": []})
+    calls = []
+    monkeypatch.setattr(dry_run_job, "_run_once", lambda deadline: calls.append(1) or True)
+    dry_run_job.run()
+    assert len(calls) == dry_run_job._PASSES

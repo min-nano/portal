@@ -212,8 +212,11 @@ jobs:
       - name: Delete preview IMAP passwords in Secret Manager
         # IMAP メール取り込みツールのパスワードは、チャンネルごとのシークレット
         # （imap-password--pr-<番号>--…。ラベル portal-channel=pr-<番号>）に置く。
-        # Secret Manager の API を有効にしていないプロジェクト（このツールを使わない）では、
-        # シークレットがもともと無いので正常として続ける。権限不足などは失敗にする。
+        # このツールを使う環境（リポジトリ変数 MAIL_ARCHIVE_COPY_SA_EMAIL がある。
+        # docs/setup.md の 11.）だけで行う。使わない環境では、デプロイ用 SA に一覧の
+        # 権限が無く、シークレットももともと無い。API が無効なら正常として続け、
+        # 権限不足などは失敗にする。
+        if: vars.MAIL_ARCHIVE_COPY_SA_EMAIL != ''
         run: |
           if ! out="$(gcloud secrets list --project '${{ vars.PROJECT_ID }}' \
               --filter="labels.portal-channel=pr-$PR AND labels.portal-tool=imap-gmail-archive" \

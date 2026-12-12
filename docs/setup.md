@@ -222,8 +222,8 @@ gcloud run deploy portal-api \
 | `SETTINGS_CHANNEL_PATH` | 共有設定を置くチャンネルの Firestore ドキュメントパス。**未設定だと development チャンネルを指す**（「共有設定（Firestore）」参照） | `static-channels/production` 固定（環境の別はワークフローが決めるので変数にしない） |
 | `FIRESTORE_DATABASE` | （任意）共有設定の Firestore データベース名。既定 `(default)` | 同名のリポジトリ変数。未設定なら渡さない |
 | `CORS_ALLOWED_ORIGINS` | （任意）CORS 許可オリジン。既定 `http://localhost:5173` | 渡さない（Hosting のリライトで同一オリジンになるため本番では不要。ローカル開発用） |
-| `MAIL_ARCHIVE_DELETE_JOB` | （任意）[メールの取り込み](tools/imap-gmail-archive.md)の削除のジョブのリソース名（`projects/…/locations/…/jobs/mail-archive-delete`）。承認ボタンがこれを起動する。未設定なら承認ボタンは使えない | `MAIL_ARCHIVE_COPY_SA_EMAIL` が置かれていれば組み立てて渡す |
-| `MAIL_ARCHIVE_DRY_RUN_JOB` | （任意）[メールの取り込み](tools/imap-gmail-archive.md)のドライランのジョブのリソース名。ドライランのボタンがこれを起動する。未設定ならボタンは使えない | `MAIL_ARCHIVE_COPY_SA_EMAIL` が置かれていれば組み立てて渡す |
+| `MAIL_ARCHIVE_DELETE_JOB` | （任意）[メールの取り込み](tools/imap-gmail-archive.md)の削除のジョブのリソース名（`projects/…/locations/…/jobs/mail-archive-delete`）。承認ボタンがこれを起動する。未設定なら承認ボタンは使えない | `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL` の両方が置かれていれば組み立てて渡す |
+| `MAIL_ARCHIVE_DRY_RUN_JOB` | （任意）[メールの取り込み](tools/imap-gmail-archive.md)のドライランのジョブのリソース名。ドライランのボタンがこれを起動する。未設定ならボタンは使えない | `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL` の両方が置かれていれば組み立てて渡す |
 
 `CLERK_ISSUER` と `CLERK_AUTHORIZED_PARTIES` に専用の変数を作らないのは、**同じ事実を 2 か所に書かない** ためです。issuer は Publishable Key から一意に決まり（`pk_<live|test>_<base64>` をデコードすると Frontend API のホスト名になる。`.github/scripts/clerk-issuer.sh`）、許可オリジンはフロントエンドが配信されるホスト名そのものです。プレフィックス（`pk_live_` / `pk_test_`）が期待と違えば、デプロイはエラーで止まります — 本番が開発インスタンスのトークンを受け付けたり、プレビューが本番インスタンスを向いたりしないように。
 
@@ -470,17 +470,27 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
   --role "projects/$PROJECT_ID/roles/mailArchivePasswordWriter" \
   --condition "expression=resource.name.startsWith(\"projects/$PROJECT_NUMBER/secrets/imap-password--\"),title=imap-password-only"
 
-# デプロイ用 SA: PR を閉じたときにプレビューのシークレットを消す
-gcloud iam roles create mailArchivePreviewCleaner --project "$PROJECT_ID" \
-  --title "IMAP preview secret cleaner" \
-  --permissions secretmanager.secrets.list,secretmanager.secrets.delete
+# デプロイ用 SA: PR を閉じたときにプレビューのシークレットを消す。
+# 一覧（secrets.list）はプロジェクトに対して判定されるので条件なし、消すのは imap-password-- だけ
+gcloud iam roles create mailArchivePreviewLister --project "$PROJECT_ID" \
+  --title "IMAP preview secret lister" --permissions secretmanager.secrets.list
 gcloud projects add-iam-policy-binding "$PROJECT_ID" \
   --member "serviceAccount:$DEPLOY_SA" \
-  --role "projects/$PROJECT_ID/roles/mailArchivePreviewCleaner" --condition None
+  --role "projects/$PROJECT_ID/roles/mailArchivePreviewLister" --condition None
+gcloud iam roles create mailArchivePreviewCleaner --project "$PROJECT_ID" \
+  --title "IMAP preview secret cleaner" --permissions secretmanager.secrets.delete
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$DEPLOY_SA" \
+  --role "projects/$PROJECT_ID/roles/mailArchivePreviewCleaner" \
+  --condition "expression=resource.name.startsWith(\"projects/$PROJECT_NUMBER/secrets/imap-password--\"),title=imap-password-only"
 ```
 
 * 名前の条件は `secrets.create` にも効きます（作るシークレットの名前で判定される。確かめ済み）。`secrets.list` は
-  プロジェクトに対して判定されるので、デプロイ用 SA の片付けのロールは条件なしで付けます
+  プロジェクトに対して判定されるので、デプロイ用 SA の一覧のロールだけは条件なしで付けます（一覧で見えるのは
+  名前とラベルだけで、中身は読めません）
+* 先に `mailArchivePreviewCleaner` を一覧と削除の両方を持つロールとして作っていた場合は、
+  `gcloud iam roles update mailArchivePreviewCleaner --project "$PROJECT_ID" --permissions secretmanager.secrets.delete`
+  で削除だけにし、条件なしのバインディングを外して（`remove-iam-policy-binding … --condition None`）上の条件付きに付け直します
 * portal-api と 2 つのジョブ、ジョブ同士の間に `serviceAccountUser`・`serviceAccountTokenCreator` を付けないこと
   （互いになりすませると、権限を分けた意味がなくなります）。
   `gcloud iam service-accounts get-iam-policy "$COPY_SA"` などで確かめます

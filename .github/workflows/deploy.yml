@@ -146,7 +146,7 @@ jobs:
             --set-env-vars "$RUN_ENV_VARS" \
             --quiet
       - name: Deploy the mail archive jobs
-        # IMAP メール取り込みツールの 2 つの Cloud Run ジョブ（コピーと削除）を、いま
+        # IMAP メール取り込みツールの 3 つの Cloud Run ジョブ（コピー・削除・ドライラン）を、いま
         # デプロイした portal-api と同じイメージで作り直す（ビルドは 1 回だけ）。
         # ジョブごとに別のサービスアカウントで動かす（domain-wide delegation のスコープを
         # ジョブごとに要るものだけにするため。docs/tools/imap-gmail-archive.md）。
