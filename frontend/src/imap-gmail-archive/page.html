@@ -83,8 +83,21 @@
     </div>
   </section>
 
+  <section class="card" id="dryRunCard" hidden>
+    <h3>4. コピーの予定（ドライラン）</h3>
+    <p id="dryRunResult"></p>
+    <details id="dryRunIssues" class="memo" hidden>
+      <summary>コピーする予定のメール（最大 100 件）</summary>
+      <ul id="dryRunIssueList"></ul>
+    </details>
+    <div class="archive-actions">
+      <button type="button" class="secondary" id="dryRunBtn" disabled>ドライラン</button>
+    </div>
+    <p class="hint" id="dryRunHint"></p>
+  </section>
+
   <section class="card" id="resultCard" hidden>
-    <h3>4. 前回の結果</h3>
+    <h3>5. 前回の結果</h3>
     <p id="copyResult"></p>
     <details id="copyIssues" class="memo" hidden>
       <summary>取り込めなかったメール</summary>

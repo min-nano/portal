@@ -8,9 +8,10 @@ IMAP のメールボックス（iCloud メールなど）の送信済みとア�
   imap.py      IMAP の読み書き（imaplib）
   matching.py  IMAP と Gmail のメールが同じかどうかの照合キー
   gmail.py     Gmail への insert と、新しいほうからの読み出し（代理アクセス）
-  jobs.py      削除のジョブの起動（Cloud Run ジョブ）
+  jobs.py      削除とドライランのジョブの起動（Cloud Run ジョブ）
   copy_job.py  コピーのジョブの入口（python -m app.mail_archive.copy_job）
   delete_job.py 削除のジョブの入口（python -m app.mail_archive.delete_job）
+  dry_run_job.py ドライランのジョブの入口（読むだけ。python -m app.mail_archive.dry_run_job）
 
-画面とのやり取り（設定の保存・接続の確認・削除の承認）は app/tools/imap_gmail_archive.py。
+画面とのやり取り（設定の保存・接続の確認・削除の承認・ドライランの依頼）は app/tools/imap_gmail_archive.py。
 """

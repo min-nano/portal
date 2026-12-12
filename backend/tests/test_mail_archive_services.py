@@ -369,6 +369,18 @@ def test_start_delete_job_failures(monkeypatch):
         jobs.start_delete_job()
 
 
+def test_start_dry_run_job(monkeypatch):
+    dry = "projects/proj/locations/asia-northeast1/jobs/mail-archive-dry-run"
+    session = FakeSession({("POST", f"{dry}:run"): Resp()})
+    monkeypatch.setattr(jobs, "_session", lambda: session)
+    monkeypatch.setenv("MAIL_ARCHIVE_DRY_RUN_JOB", dry)
+    jobs.start_dry_run_job()
+    assert session.calls[0][1] == f"https://run.googleapis.com/v2/{dry}:run"
+    monkeypatch.delenv("MAIL_ARCHIVE_DRY_RUN_JOB")
+    with pytest.raises(jobs.JobError, match="ドライランのジョブがこの環境にはありません（依頼は残した）"):
+        jobs.start_dry_run_job()
+
+
 def test_the_run_session_is_made_once(monkeypatch):
     calls = []
     monkeypatch.setattr(jobs, "_state", {})

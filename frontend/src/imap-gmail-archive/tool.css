@@ -18,6 +18,13 @@
   margin: 0;
 }
 
+/* 接続の確認で数えた、フォルダの対象の件数（名前の下に小さく）。 */
+.archive-count {
+  display: block;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
 /* カードの終わりのボタンの行。上の欄や文との間をどのカードでもそろえる。 */
 .archive-actions {
   display: flex;

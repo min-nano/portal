@@ -4,6 +4,7 @@
 IMAP で確かめて Secret Manager へ書き、画面には返さない。
 """
 
+import sys
 from datetime import UTC, date, datetime
 
 import pytest
@@ -23,11 +24,28 @@ AVAILABLE = [{"name": f.name, "label": f.label, "special": f.special} for f in F
 
 
 class FakeMailbox:
+    broken = set()  # 開けないフォルダ
+    errors = {}  # フォルダ名 -> 開くときに投げる例外
+
     def __init__(self):
         self.logged_out = False
+        self.opened = []
 
     def folders(self):
         return FOLDERS
+
+    def open(self, name, readonly):
+        assert readonly  # 件数を数えるだけなので、読み取り専用で開く
+        if name in FakeMailbox.broken:
+            raise ImapError("開けません")
+        if name in FakeMailbox.errors:
+            raise FakeMailbox.errors[name]
+        self.opened.append(name)
+        self.current = name
+
+    def search_before(self, day):
+        FakeMailbox.searched_before = day
+        return [1, 2, 3] if self.current == "Sent Messages" else []
 
     def logout(self):
         self.logged_out = True
@@ -41,6 +59,7 @@ def env(monkeypatch):
         connects = []
         login_error = None
         started = 0
+        dry_runs = 0
         job_error = None
 
     e = Env()
@@ -70,6 +89,16 @@ def env(monkeypatch):
 
     monkeypatch.setattr(jobs, "start_delete_job", start)
     monkeypatch.setenv("MAIL_ARCHIVE_DELETE_JOB", "projects/p/locations/r/jobs/mail-archive-delete")
+
+    def start_dry_run():
+        if e.job_error:
+            raise jobs.JobError(e.job_error)
+        e.dry_runs += 1
+
+    monkeypatch.setattr(jobs, "start_dry_run_job", start_dry_run)
+    monkeypatch.setenv("MAIL_ARCHIVE_DRY_RUN_JOB", "projects/p/locations/r/jobs/mail-archive-dry-run")
+    FakeMailbox.broken = set()
+    FakeMailbox.errors = {}
     return e
 
 
@@ -97,10 +126,18 @@ def test_settings_start_empty(client, env):
     assert view["deleteJobAvailable"] is True
 
 
-def test_check_connection_lists_folders_without_saving(client, env):
-    resp = client.post(f"{URL}/connection", json={"host": "IMAP.mail.me.com", "username": "me", "password": "pw"})
+def test_check_connection_lists_folders_and_counts_without_saving(client, env, monkeypatch):
+    monkeypatch.setattr(sys.modules["app.tools.imap_gmail_archive"], "_today", lambda: date(2026, 12, 12))
+    FakeMailbox.broken = {"Archive"}
+    resp = client.post(
+        f"{URL}/connection", json={"host": "IMAP.mail.me.com", "username": "me", "password": "pw", "ageDays": 10}
+    )
     assert resp.status_code == 200
-    assert resp.json() == {"folders": AVAILABLE}
+    counted = [dict(f) for f in AVAILABLE]
+    counted[0]["oldCount"] = 3
+    counted[1]["oldCount"] = None  # 開けないフォルダは数えない
+    assert resp.json() == {"folders": counted, "cutoff": "2026-12-02"}  # ゴミ箱は数えない
+    assert FakeMailbox.searched_before == date(2026, 12, 2)
     assert env.connects == [("imap.mail.me.com", "me", "pw")]
     assert env.docs == {} and env.secrets == {}
 
@@ -259,3 +296,77 @@ def test_without_a_delete_job_the_page_is_told(client, env, monkeypatch):
 
 def test_external_users_cannot_use_the_tool(external_client, env):
     assert external_client.get(f"{URL}/settings").status_code == 403
+
+
+def test_dry_run_is_requested_and_its_job_started(client, env):
+    env.docs[TEST_EMAIL] = {"password_set": True, "folders": [{"name": "Sent Messages"}]}
+    resp = client.post(f"{URL}/dry-run")
+    assert resp.status_code == 200
+    view = resp.json()
+    assert view["dryRun"]["pending"] is True and view["dryRun"]["requested_at"]
+    assert view["dryRunJobAvailable"] is True
+    assert env.dry_runs == 1
+
+
+def test_dry_run_needs_saved_settings_and_a_job(client, env, monkeypatch):
+    resp = client.post(f"{URL}/dry-run")
+    assert resp.status_code == 409 and "先に設定を保存" in resp.json()["error"]
+    env.docs[TEST_EMAIL] = {"password_set": True, "folders": []}
+    assert client.post(f"{URL}/dry-run").status_code == 409
+    monkeypatch.delenv("MAIL_ARCHIVE_DRY_RUN_JOB")
+    env.docs[TEST_EMAIL] = {"password_set": True, "folders": [{"name": "Sent Messages"}]}
+    resp = client.post(f"{URL}/dry-run")
+    assert resp.status_code == 409 and "ドライランのジョブがありません" in resp.json()["error"]
+    assert client.get(f"{URL}/settings").json()["dryRunJobAvailable"] is False
+    assert env.dry_runs == 0
+
+
+def test_a_dry_run_request_is_kept_when_the_job_cannot_start(client, env):
+    env.docs[TEST_EMAIL] = {"password_set": True, "folders": [{"name": "Sent Messages"}]}
+    env.job_error = "ドライランのジョブを起動できませんでした。"
+    assert client.post(f"{URL}/dry-run").status_code == 503
+    assert env.docs[TEST_EMAIL]["dry_run"]["pending"] is True
+
+
+def test_today_is_the_date_in_tokyo():
+    module = sys.modules["app.tools.imap_gmail_archive"]
+    assert module._today() == datetime.now(module.common.TOKYO).date()
+    assert module._clock() <= module._clock()
+
+
+def _counts(client, monkeypatch, folders, **body):
+    monkeypatch.setattr(FakeMailbox, "folders", lambda self: folders)
+    payload = {"host": "h.example.com", "username": "me", "password": "pw", **body}
+    resp = client.post(f"{URL}/connection", json=payload)
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def test_a_broken_connection_stops_counting_but_still_lists_folders(client, env, monkeypatch):
+    import imaplib
+
+    many = [imap.Folder(f"F{i}", f"F{i}", None) for i in range(4)]
+    FakeMailbox.errors = {"F0": imaplib.IMAP4.error("BAD"), "F1": imaplib.IMAP4.abort("bye")}
+    result = _counts(client, monkeypatch, many)
+    assert [f["oldCount"] for f in result["folders"]] == [None, None, None, None]  # F1 で切れたので F2・F3 は数えない
+    FakeMailbox.errors = {"F0": TimeoutError("timed out")}
+    result = _counts(client, monkeypatch, many)
+    assert [f["oldCount"] for f in result["folders"]] == [None, None, None, None]
+
+
+def test_counting_stops_at_the_folder_and_time_limits(client, env, monkeypatch):
+    module = sys.modules["app.tools.imap_gmail_archive"]
+    many = [imap.Folder("Sent Messages", "Sent", None)] * 3
+    monkeypatch.setattr(module, "_MAX_COUNTED_FOLDERS", 2)
+    result = _counts(client, monkeypatch, many)
+    assert [f["oldCount"] for f in result["folders"]] == [3, 3, None]
+    ticks = iter([0, 0, 100, 100])
+    monkeypatch.setattr(module, "_clock", lambda: next(ticks))
+    result = _counts(client, monkeypatch, many)
+    assert [f["oldCount"] for f in result["folders"]] == [3, None, None]
+
+
+def test_connection_without_a_valid_age_skips_the_counts(client, env, monkeypatch):
+    result = _counts(client, monkeypatch, FOLDERS, ageDays=0)
+    assert result["cutoff"] is None
+    assert all("oldCount" not in f for f in result["folders"])

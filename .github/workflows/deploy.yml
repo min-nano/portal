@@ -116,6 +116,7 @@ jobs:
           if [ -n "$MAIL_ARCHIVE_COPY_SA_EMAIL" ] || [ -n "$MAIL_ARCHIVE_DELETE_SA_EMAIL" ]; then
             .github/scripts/require-vars.sh MAIL_ARCHIVE_COPY_SA_EMAIL MAIL_ARCHIVE_DELETE_SA_EMAIL
             env_vars="$env_vars;MAIL_ARCHIVE_DELETE_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-delete"
+            env_vars="$env_vars;MAIL_ARCHIVE_DRY_RUN_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-dry-run"
             echo "MAIL_ARCHIVE_JOBS=true" >> "$GITHUB_ENV"
           fi
           echo "RUN_ENV_VARS=^;^$env_vars" >> "$GITHUB_ENV"
@@ -150,7 +151,8 @@ jobs:
         # ジョブごとに別のサービスアカウントで動かす（domain-wide delegation のスコープを
         # ジョブごとに要るものだけにするため。docs/tools/imap-gmail-archive.md）。
         # DWD_SERVICE_ACCOUNT_EMAIL は代理トークンに署名する SA で、ジョブ自身の SA。
-        # 起動は Cloud Scheduler（コピー。週 1 回）と、承認ボタン・コピーのジョブ（削除）。
+        # 起動は Cloud Scheduler（コピー。週 1 回）と、承認ボタン・コピーのジョブ（削除）、
+        # ドライランのボタン（ドライラン）。
         # タスクの時間の上限は、1 回の処理の上限（6 時間。app/mail_archive/common.py）より長くとる。
         if: env.MAIL_ARCHIVE_JOBS == 'true'
         env:
@@ -181,6 +183,16 @@ jobs:
             --project "$PROJECT_ID" \
             --service-account "$DELETE_SA" \
             --command python --args=-m,app.mail_archive.delete_job \
+            --task-timeout 7h --max-retries 0 \
+            --set-env-vars "^;^$base;DWD_SERVICE_ACCOUNT_EMAIL=$DELETE_SA" \
+            --quiet
+          # ドライラン（読むだけ）は、メールを足す権限の無い削除のジョブの SA で動かす。
+          gcloud run jobs deploy mail-archive-dry-run \
+            --image "$image" \
+            --region asia-northeast1 \
+            --project "$PROJECT_ID" \
+            --service-account "$DELETE_SA" \
+            --command python --args=-m,app.mail_archive.dry_run_job \
             --task-timeout 7h --max-retries 0 \
             --set-env-vars "^;^$base;DWD_SERVICE_ACCOUNT_EMAIL=$DELETE_SA" \
             --quiet

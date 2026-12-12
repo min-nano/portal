@@ -37,7 +37,11 @@ mail-archive-copy（Cloud Run ジョブ）
 mail-archive-delete（Cloud Run ジョブ。画面の承認ボタンからも起動する）
   │ 承認されたものについて、Gmail にあると確かめたメールだけを IMAP のゴミ箱へ移す
 
-2 つのジョブとも portal-api と同じイメージで、それぞれ別のサービスアカウントで動く
+mail-archive-dry-run（Cloud Run ジョブ。画面のドライランのボタンが起動する）
+  │ 依頼した利用者について、コピーする予定・Gmail にあるものを数えるだけ（何も書き込まない）
+
+ジョブはどれも portal-api と同じイメージで、portal-api とは別のサービスアカウントで動く
+（ドライランは、メールを足す権限の無い削除のジョブのサービスアカウントで動く）
 相手は IMAP サーバー ／ Gmail（本人になりかわって、domain-wide delegation）
 ```
 
@@ -69,6 +73,29 @@ IMAP サーバーには portal-api とジョブが接続するので、社内の
 変えて社内へ向ける DNS rebinding を防ぐため）。
 
 前回の結果は、ジョブが動き始めたときに「コピーしています」に変わり、終わるまで削除は承認できません。
+
+「接続を確かめる」では、ゴミ箱以外のフォルダごとに「何日より古いメール」の件数も出します（画面を待たせ
+すぎないよう、フォルダは 50 個・時間は 20 秒まで。数えられなかったフォルダは件数を出さないだけで、日数が空でも
+接続の確認はできます）。IMAP の UID を数えるだけで、メールの中身もヘッダーも読まず、Gmail とも突き合わせません
+（portal-api は Gmail に触れない）。PR プレビューでも動きます。
+
+## ドライラン
+
+画面のドライランのボタンを押すと、portal-api が Firestore に依頼（`dry_run.pending`）を残して、
+ドライランのジョブを起動します。ジョブはコピーと同じように IMAP のヘッダーと Gmail を読んで突き合わせ、
+
+* コピーする予定のメール（Gmail に無いもの）の件数と、件名・日付・フォルダの一覧（最大 100 件）
+* Gmail に既にあるメールの件数と、そのうち Gmail でゴミ箱・迷惑メールに入っていない件数（削除の対象に
+  なりうるもの。実際に移すのは、承認した日付の境目（前回のコピーの境目）より前のものだけ）
+* `Message-ID` が無いので取り込まないメールの件数
+
+を前回の結果（`dry_run`）に残します。**何も書き込みません**。Gmail に insert せず、IMAP は読み取り専用
+（`EXAMINE`）でしか開かず、サービスアカウントも削除のジョブのもの（`gmail.metadata` だけ）を使います。
+コピーのジョブと同じ処理中の印を取るので、同じ利用者のコピーや削除と同時には動きません（重なったときは
+依頼を残して飛ばし、もう一度押せば動きます）。数えている間にもう一度押された依頼は、消さずに残します。
+
+ドライランは Gmail を読むので、Gmail の代理アクセスを持つ本番のジョブだけが行えます。PR プレビューには
+ジョブが無いので、ボタンは押せません（プレビューのコードに社員の Gmail を読む権限を持たせないため）。
 
 ## コピー（週 1 回のジョブ）
 
@@ -270,7 +297,8 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
 
 ## サービスアカウントと権限
 
-2 つのジョブは、**portal-api とも互いとも別のサービスアカウント**で動かします。domain-wide delegation の
+コピーと削除のジョブは、**portal-api とも互いとも別のサービスアカウント**で動かします（ドライランのジョブは
+削除のジョブと同じサービスアカウント）。domain-wide delegation の
 スコープはサービスアカウント（のクライアント ID）ごとに登録するので、ジョブごとに要るものだけにできます。
 
 | | portal-api（サービス） | mail-archive-copy（コピー） | mail-archive-delete（削除） |
@@ -279,7 +307,7 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
 | Secret Manager（`imap-password--*`） | **作成・版の追加と破棄・削除（読めない）** | **読むだけ** | **読むだけ** |
 | Domain-wide delegation | Drive・Docs（既存）。**Gmail は足さない** | **`gmail.insert` と `gmail.metadata`** | **`gmail.metadata` だけ** |
 | 自分自身の署名（代理トークン用） | 既存 | 付ける | 付ける |
-| 削除のジョブの起動 | 削除のジョブにだけ `roles/run.invoker`（承認ボタン） | 削除のジョブにだけ `roles/run.invoker` | — |
+| ジョブの起動 | 削除とドライランのジョブにだけ `roles/run.invoker`（承認・ドライランのボタン） | 削除のジョブにだけ `roles/run.invoker` | — |
 
 * Gmail のスコープは、ジョブのサービスアカウントのクライアント ID にだけ登録します（管理コンソールの
   ドメイン全体の委任）。削除のジョブは Gmail を読むだけなので `gmail.insert` を持たず、コピーのジョブは
@@ -294,16 +322,16 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
 ## デプロイ
 
 * ジョブのコードは `backend/app/mail_archive/` にあり、portal-api と同じイメージを
-  `python -m app.mail_archive.copy_job` と `python -m app.mail_archive.delete_job` で動かす
+  `python -m app.mail_archive.copy_job`・`delete_job`・`dry_run_job` で動かす
   （IMAP は Python 標準の `imaplib`。Gmail は Drive と同じ代理アクセスの仕組み `google_drive.delegated_scoped_session`）
-* `deploy.yml` が本番のデプロイのたびに、portal-api のイメージで 2 つのジョブ（`mail-archive-copy`・
-  `mail-archive-delete`）を作り直す。リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL`
+* `deploy.yml` が本番のデプロイのたびに、portal-api のイメージで 3 つのジョブ（`mail-archive-copy`・
+  `mail-archive-delete`・`mail-archive-dry-run`）を作り直す。リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL`
   が無ければ作らない（このツールを使わない環境）
 * 1 回の実行で使う時間は 6 時間まで（環境変数 `MAIL_ARCHIVE_TIME_BUDGET_MINUTES` で変えられる）。
   タスクの時間の上限はそれより長い 7 時間
-* Cloud Scheduler（週 1 回、深夜）からはコピーのジョブだけを起動する（削除のジョブは、コピーのジョブか承認ボタンが起動する）。
+* Cloud Scheduler（週 1 回、深夜）からはコピーのジョブだけを起動する（削除のジョブは、コピーのジョブか承認ボタンが、ドライランのジョブはドライランのボタンが起動する）。
   Scheduler の設定は初回だけ手で行う（セットアップの 11.）
-* PR プレビューにはジョブを作らない（プレビューでは設定の保存と接続の確認までを試せる。保存したパスワードの
+* PR プレビューにはジョブを作らない（プレビューでは設定の保存と、接続の確認（フォルダごとの件数）までを試せる。保存したパスワードの
   シークレットは、PR を閉じたときに `preview-cleanup.yml` が消す）
 
 ## ファイル
@@ -311,7 +339,7 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
 | 場所 | 中身 |
 | --- | --- |
 | `backend/app/tools/imap_gmail_archive.py` | 設定の読み書き・接続の確認・削除の承認の API |
-| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と照合キーの突き合わせ、Secret Manager、2 つのジョブの入口 |
+| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と照合キーの突き合わせ、Secret Manager、3 つのジョブ（コピー・削除・ドライラン）の入口 |
 | `frontend/src/imap-gmail-archive/` | 設定の画面と、前回の結果の表示 |
 
 テストでは IMAP サーバーと Gmail・Secret Manager・Firestore を偽物に差し替え、特に**削除の条件**（Gmail に無い・

@@ -9,19 +9,22 @@ Cloud Run ジョブが行う（app/mail_archive/。設計は docs/tools/imap-gma
   PUT    /settings    設定を保存する。パスワードは Secret Manager へ（書けるが、読めない）
   DELETE /settings    設定とパスワードを消す
   POST   /approve     前回のコピーの分の削除を承認し、削除のジョブを起動する
+  POST   /dry-run     ドライラン（コピーする予定の確認。何も書き込まない）を依頼し、そのジョブを起動する
 
 設定はいつもサインインした本人の分だけを読み書きする（URL や本文で人を選ばない）。
 保存した後のパスワードは、portal-api には読めない（Secret Manager の版を読む権限を
 持たない）。画面にも返さない。
 """
 
-from datetime import date, datetime
+import imaplib
+import time
+from datetime import date, datetime, timedelta
 
 from fastapi import Body, Depends
 
 from .. import portal_sdk
 from ..clerk_auth import User
-from ..mail_archive import imap, jobs, passwords, store
+from ..mail_archive import common, imap, jobs, passwords, store
 from ..portal_sdk import Tool, ToolError, require_internal_user
 
 TOOL_ID = "imap-gmail-archive"
@@ -36,6 +39,8 @@ MAX_AGE_DAYS = 3650
 _MAX_TEXT = 320
 _MAX_PASSWORD = 256
 _MAX_FOLDERS = 20
+_MAX_COUNTED_FOLDERS = 50  # 接続の確認で件数を数えるフォルダの上限（応答を待たせすぎない）
+_COUNT_SECONDS = 20  # 接続の確認で件数を数える時間の上限
 
 
 def _jsonable(value):
@@ -62,7 +67,9 @@ def _view(settings: dict) -> dict:
         "deleteMode": settings.get("delete_mode", "manual"),
         "copy": _jsonable(settings.get("copy")),
         "delete": _jsonable(settings.get("delete")),
+        "dryRun": _jsonable(settings.get("dry_run")),
         "deleteJobAvailable": bool(jobs.delete_job_name()),
+        "dryRunJobAvailable": bool(jobs.dry_run_job_name()),
     }
 
 
@@ -89,12 +96,46 @@ def _folder_views(folders: list[imap.Folder]) -> list[dict]:
     return [{"name": f.name, "label": f.label, "special": f.special} for f in folders]
 
 
-def _list_folders(host: str, username: str, password: str) -> list[dict]:
+def _list_folders(host: str, username: str, password: str, count_before: date | None = None) -> list[dict]:
+    """フォルダの一覧。count_before があれば、ゴミ箱以外のフォルダの、その日より前のメールの件数
+    （oldCount）も数える（IMAP のメールの UID を数えるだけ。中身もヘッダーも読まない）。
+
+    数えるのは画面を待たせすぎない範囲だけ（フォルダは _MAX_COUNTED_FOLDERS 個、時間は
+    _COUNT_SECONDS 秒まで）。数えられなかったフォルダの oldCount は None にする（一覧は返す）。
+    接続が切れたら、残りは数えない。
+    """
     mailbox = imap.connect(host, username, password)
     try:
-        return _folder_views(mailbox.folders())
+        folders = mailbox.folders()
+        views = _folder_views(folders)
+        if count_before is not None:
+            _count_old(mailbox, folders, views, count_before)
+        return views
     finally:
         mailbox.logout()
+
+
+def _clock() -> float:
+    return time.monotonic()
+
+
+def _count_old(mailbox, folders, views, count_before: date) -> None:
+    started = _clock()
+    alive = True
+    for index, (folder, item) in enumerate(zip(folders, views, strict=True)):
+        if folder.special == "\\Trash":
+            continue
+        item["oldCount"] = None
+        if not alive or index >= _MAX_COUNTED_FOLDERS or _clock() - started > _COUNT_SECONDS:
+            continue
+        try:
+            mailbox.open(folder.name, readonly=True)
+            item["oldCount"] = len(mailbox.search_before(count_before))
+        except (imap.ImapError, imaplib.IMAP4.error) as e:
+            # そのフォルダだけの失敗（開けない・BAD など）。接続が切れたときは残りを数えない。
+            alive = not isinstance(e, imaplib.IMAP4.abort)
+        except OSError:
+            alive = False
 
 
 @router.get("/settings")
@@ -104,13 +145,23 @@ def get_settings(user: User = Depends(require_internal_user)):
 
 @router.post("/connection")
 def check_connection(body: dict = Body(default={}), user: User = Depends(require_internal_user)):
-    """入力の内容で IMAP にログインし、フォルダの一覧を返す。何も保存しない。"""
+    """入力の内容で IMAP にログインし、フォルダの一覧と、フォルダごとの取り込みの対象の件数
+    （何日より古いか、の設定より前のメールの数）を返す。何も保存しない。
+
+    件数は IMAP 側だけの数で、Gmail に既にあるかは突き合わせない（portal-api は Gmail に
+    触れない。突き合わせた予定はドライランのジョブが出す）。プレビューでも動く。
+    """
     host = imap.validate_host(_text(body, "host", "IMAP サーバー"))
     username = _text(body, "username", "ユーザー名")
     password = _password(body)
     if not password:
         raise ToolError("アプリ用パスワードを入れてください。")
-    return {"folders": _list_folders(host, username, password)}
+    try:
+        cutoff = _today() - timedelta(days=_age_days(body))
+    except ToolError:
+        # 日数が空や範囲外でも、接続の確認はできるようにする（件数を数えないだけ）。
+        return {"folders": _list_folders(host, username, password), "cutoff": None}
+    return {"folders": _list_folders(host, username, password, cutoff), "cutoff": cutoff.isoformat()}
 
 
 def _validated_folders(body: dict, available: list[dict]) -> tuple[list[dict], str]:
@@ -145,6 +196,10 @@ def _choice(body: dict, name: str, choices: tuple, default, message: str):
     if value not in choices:
         raise ToolError(message)
     return value
+
+
+def _today() -> date:
+    return datetime.now(common.TOKYO).date()
 
 
 def _age_days(body: dict) -> int:
@@ -222,6 +277,24 @@ def approve_delete(user: User = Depends(require_internal_user)):
         {"delete": {"approved_cutoff": copy["cutoff"], "approved_at": datetime.now().astimezone(), "incomplete": False}},
     )
     jobs.start_delete_job()
+    return _view(store.get(user.email))
+
+
+@router.post("/dry-run")
+def request_dry_run(user: User = Depends(require_internal_user)):
+    """ドライランを依頼し、そのジョブを起動する。
+
+    ジョブは IMAP と Gmail を読むだけで、何も書き込まない（app/mail_archive/dry_run_job.py）。
+    起動できなくても依頼は残す（もう一度押せば起動し直す）。ジョブが無い環境（PR プレビュー・
+    ローカル）では依頼しない。
+    """
+    if not jobs.dry_run_job_name():
+        raise ToolError("この環境にはドライランのジョブがありません。", 409)
+    settings = store.get(user.email)
+    if not settings.get("password_set") or not settings.get("folders"):
+        raise ToolError("先に設定を保存してください。", 409)
+    store.merge(user.email, {"dry_run": {"pending": True, "requested_at": datetime.now().astimezone()}})
+    jobs.start_dry_run_job()
     return _view(store.get(user.email))
 
 

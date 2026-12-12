@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from app.mail_archive import copy_job, delete_job, gmail, imap, jobs, matching, passwords, store
+from app.mail_archive import copy_job, delete_job, dry_run_job, gmail, imap, jobs, matching, passwords, store
 from app.mail_archive.common import Candidate
 
 EMAIL = "me@example.co.jp"
@@ -188,11 +188,12 @@ def world(monkeypatch):
     monkeypatch.setattr(jobs, "start_delete_job", start_delete_job)
     monkeypatch.setattr(copy_job, "_now", lambda: NOW)
     monkeypatch.setattr(delete_job, "_now", lambda: NOW)
+    monkeypatch.setattr(dry_run_job, "_now", lambda: NOW)
     return w
 
 
 def test_now_is_aware_utc():
-    for module in (copy_job, delete_job):
+    for module in (copy_job, delete_job, dry_run_job):
         assert module._now().tzinfo is UTC
 
 
@@ -566,3 +567,102 @@ def test_running_out_of_time_while_reading_gmail_leaves_the_rest_for_later(world
     status = world.merged[0][1]["delete"]
     assert status["incomplete"] and "approved_cutoff" not in status
     assert world.mailbox.moved == []
+
+
+# --- ドライラン ----------------------------------------------------------------
+
+REQUESTED = {**SETTINGS, "dry_run": {"pending": True, "requested_at": NOW}}
+
+
+def test_dry_run_is_pending_only_when_requested_for_saved_settings():
+    assert dry_run_job.pending(REQUESTED)
+    assert not dry_run_job.pending(SETTINGS)
+    assert not dry_run_job.pending({**REQUESTED, "password_set": False})
+    assert not dry_run_job.pending({**REQUESTED, "folders": []})
+    assert not dry_run_job.pending({**REQUESTED, "dry_run": {"pending": False}})
+
+
+def test_dry_run_counts_what_would_be_copied_and_writes_nothing(world):
+    a, b, c, d = key("a"), key("b"), key("c"), key("d")
+    world.mailbox = FakeMailbox(
+        {
+            "Sent Messages": [mail(1, a), mail(2, b), mail(3, None)],
+            "Archive": [mail(4, c), mail(5, d), mail(6, d), mail(7, d, size=90_000)],
+        }
+    )
+    world.gmail_messages = [in_gmail(a), in_gmail(b, labels=["TRASH"])]
+    world.users = {EMAIL: REQUESTED}
+    assert dry_run_job.run() == 0
+    assert world.inserted == [] and world.mailbox.moved == []
+    assert all(readonly for _, readonly in world.mailbox.opened)
+    assert world.sessions == [gmail.DELETE_SCOPES]  # Gmail に足せないスコープ
+    status = world.merged[0][1]["dry_run"]
+    assert (status["to_copy"], status["already"], status["deletable"], status["no_message_id"]) == (3, 3, 1, 1)
+    assert [c["subject"] for c in status["copies"]] == ["件名 c", "件名 d", "件名 d"]
+    assert status["pending"] is False and status["requested_at"] == NOW
+    assert status["cutoff"] == "2026-11-12" and status["finished_at"] == NOW and status["error"] is None
+    assert world.released == [EMAIL]
+
+
+def test_dry_run_keeps_the_list_short(world, monkeypatch):
+    monkeypatch.setattr(dry_run_job.common, "MAX_ISSUES", 1)
+    world.mailbox = FakeMailbox({"Sent Messages": [mail(1, key("a")), mail(2, key("b"))], "Archive": []})
+    world.users = {EMAIL: REQUESTED}
+    dry_run_job.run()
+    status = world.merged[0][1]["dry_run"]
+    assert status["to_copy"] == 2 and len(status["copies"]) == 1
+
+
+def test_dry_run_without_matchable_mail_does_not_read_gmail(world):
+    world.mailbox = FakeMailbox({"Sent Messages": [mail(1, None)], "Archive": []})
+    world.users = {EMAIL: REQUESTED}
+    dry_run_job.run()
+    assert world.scans == [] and world.merged[0][1]["dry_run"]["no_message_id"] == 1
+
+
+def test_dry_run_records_running_out_of_time_and_errors(world):
+    world.mailbox = FakeMailbox({"Sent Messages": [mail(1, key("a"))], "Archive": []})
+    world.scan_out_of_time = True
+    world.users = {EMAIL: REQUESTED}
+    dry_run_job.run()
+    assert world.merged[0][1]["dry_run"]["incomplete"]
+    world.merged.clear()
+    world.password_error = "読めません"
+    dry_run_job.run()
+    assert world.merged[0][1]["dry_run"]["error"] == "読めません"
+
+
+def test_dry_run_skips_users_not_requested_locked_changed_deleted_or_late(world, monkeypatch, capsys):
+    world.users = {
+        "none@example.co.jp": SETTINGS,
+        "busy@example.co.jp": REQUESTED,
+        "changed@example.co.jp": REQUESTED,
+        "gone@example.co.jp": REQUESTED,
+        "late@example.co.jp": REQUESTED,
+    }
+    world.locks.add("busy@example.co.jp")
+    world.mailbox = FakeMailbox({"Sent Messages": [], "Archive": []})
+    listed = list(world.users.items())
+    monkeypatch.setattr(store, "list_users", lambda: listed)
+    answers = {"changed@example.co.jp": SETTINGS, "gone@example.co.jp": REQUESTED}
+    monkeypatch.setattr(store, "get", lambda email: answers[email])
+    monkeypatch.setattr(store, "update_existing", lambda email, values: False)
+    ticks = iter([0, 0, 0, 0, 10**9])
+    monkeypatch.setattr(dry_run_job.time, "monotonic", lambda: next(ticks))
+    dry_run_job.run()
+    out = capsys.readouterr().out
+    assert "busy@example.co.jp: ほかの実行が処理中" in out
+    assert "gone@example.co.jp: 処理中に設定が消された" in out
+    assert "late@example.co.jp: 1 回の実行の時間を使い切った" in out
+    assert world.released == ["changed@example.co.jp", "gone@example.co.jp"]
+
+
+def test_a_dry_run_requested_again_meanwhile_stays_pending(world, monkeypatch):
+    world.mailbox = FakeMailbox({"Sent Messages": [], "Archive": []})
+    world.users = {EMAIL: REQUESTED}
+    later = NOW + timedelta(minutes=5)
+    reads = iter([REQUESTED, {**REQUESTED, "dry_run": {"pending": True, "requested_at": later}}])
+    monkeypatch.setattr(store, "get", lambda email: next(reads))
+    dry_run_job.run()
+    status = world.merged[0][1]["dry_run"]
+    assert status["pending"] is True and status["requested_at"] == later

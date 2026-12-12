@@ -44,6 +44,8 @@ function emptyView(extra = {}) {
     copy: null,
     delete: null,
     deleteJobAvailable: true,
+    dryRunJobAvailable: true,
+    dryRun: null,
     ...extra,
   };
 }
@@ -110,14 +112,20 @@ describe('はじめての設定', () => {
     $('host').value = 'imap.mail.me.com';
     $('username').value = 'me@icloud.com';
     $('password').value = 'app-pass';
-    mocks.send.mockResolvedValueOnce({ folders: FOLDERS });
+    mocks.send.mockResolvedValueOnce({
+      folders: [{ ...FOLDERS[0], oldCount: 12 }, { ...FOLDERS[1], oldCount: null }, FOLDERS[2]],
+      cutoff: '2026-11-12',
+    });
     await click('checkBtn');
 
     expect(mocks.send).toHaveBeenCalledWith(`${API}/connection`, 'POST', {
       host: 'imap.mail.me.com',
       username: 'me@icloud.com',
       password: 'app-pass',
+      ageDays: 30,
     });
+    const counts = [...$('folders').querySelectorAll('.archive-count')].map((c) => c.textContent);
+    expect(counts).toEqual(['2026-11-12 より前のメール 12 通']); // 数えられなかったフォルダには出さない
     const selects = [...$('folders').querySelectorAll('select')];
     expect(selects.map((s) => s.dataset.name)).toEqual(['INBOX', 'Sent Messages']); // ゴミ箱は出さない
     expect(selects.map((s) => s.value)).toEqual(['', 'sent']);
@@ -217,6 +225,37 @@ describe('保存済みの設定', () => {
     await open();
     expect($('deleteIssues').hidden).toBe(false);
     expect($('deleteIssueList').children).toHaveLength(1);
+  });
+
+  it('ドライランを依頼し、コピーする予定の一覧を出す', async () => {
+    await open();
+    expect($('dryRunCard').hidden).toBe(false);
+    expect($('dryRunBtn').disabled).toBe(false);
+    const done = {
+      finished_at: '2026-12-12T03:00:00Z',
+      cutoff: '2026-11-12',
+      to_copy: 1,
+      already: 0,
+      deletable: 0,
+      no_message_id: 0,
+      copies: [{ date: '2026-11-01 09:00', folder: 'Sent Messages', subject: '件名', reason: '' }],
+    };
+    mocks.send.mockResolvedValueOnce(savedView({ dryRun: { pending: true, requested_at: 'x' } }));
+    await click('dryRunBtn');
+    expect(mocks.send).toHaveBeenCalledWith(`${API}/dry-run`, 'POST', {});
+    expect($('dryRunResult').textContent).toContain('ドライランを依頼しました。ジョブを待っています');
+    expect(message()).toContain('ドライランのジョブを起動しました');
+    mocks.send.mockResolvedValueOnce(savedView({ dryRun: done }));
+    await click('dryRunBtn');
+    expect($('dryRunIssues').hidden).toBe(false);
+    expect($('dryRunIssueList').textContent).toBe('2026-11-01 09:00 Sent Messages「件名」'); // 理由の無い行は「:」を付けない
+  });
+
+  it('ドライランのジョブが無い環境では押せない', async () => {
+    initial = savedView({ dryRunJobAvailable: false });
+    await open();
+    expect($('dryRunBtn').disabled).toBe(true);
+    expect($('dryRunHint').textContent).toContain('本番で使えます');
   });
 
   it('設定を消す', async () => {

@@ -3,6 +3,7 @@
 //   - 接続を確かめる: 入力の内容で IMAP にログインし、フォルダの一覧を出す（保存しない）
 //   - 保存: 設定を本人の分として保存する。パスワードは入れたときだけ送る
 //     （サーバーは Secret Manager にしまい、以後は自分でも読めない。画面にも返らない）
+//   - ドライラン: コピーする予定を、何も書き込まずに数えるジョブを起動する
 //   - IMAP から削除する: 前回のコピーの分の削除を承認し、削除のジョブを起動する
 //
 // 実際のコピーと削除はサーバーのジョブが行う。入力の組み立てと結果の言い換えは
@@ -18,6 +19,9 @@ import {
   buildPayload,
   describeCopy,
   describeDelete,
+  describeDryRun,
+  describeOldCount,
+  dryRunState,
   folderRows,
   initialTrash,
 } from './settings-logic.js';
@@ -31,6 +35,7 @@ const KIND_OPTIONS = [
 
 let view = null; // 最後に受け取った設定（サーバーの _view）
 let available = []; // IMAP のフォルダ（接続を確かめたものか、保存済みのもの）
+let countCutoff = null; // 接続の確認でフォルダの件数を数えた境目（数えていなければ null）
 
 const $ = (id) => document.getElementById(id);
 
@@ -48,6 +53,13 @@ function renderFolders(rows) {
     line.className = 'archive-folder';
     const name = document.createElement('span');
     name.textContent = row.label;
+    const count = describeOldCount(row, countCutoff);
+    if (count) {
+      const small = document.createElement('small');
+      small.className = 'archive-count';
+      small.textContent = count;
+      name.append(small);
+    }
     const select = document.createElement('select');
     select.dataset.name = row.name;
     select.dataset.label = row.label;
@@ -83,7 +95,8 @@ function renderIssues(listId, boxId, issues) {
   list.textContent = '';
   (issues || []).forEach((issue) => {
     const li = document.createElement('li');
-    li.textContent = `${issue.date} ${issue.folder}「${issue.subject}」: ${issue.reason}`;
+    const head = `${issue.date} ${issue.folder}「${issue.subject}」`;
+    li.textContent = issue.reason ? `${head}: ${issue.reason}` : head;
     list.appendChild(li);
   });
   $(boxId).hidden = !(issues && issues.length);
@@ -101,9 +114,13 @@ function render(next) {
   $('intervalWeeks').value = String(view.intervalWeeks);
   $('deleteMode').value = view.deleteMode;
   available = view.availableFolders;
+  countCutoff = null; // 保存済みの一覧には件数が無い
   renderFolders(folderRows(available, view.folders));
   $('removeBtn').hidden = !view.configured;
 
+  $('dryRunCard').hidden = !view.configured;
+  $('dryRunResult').textContent = describeDryRun(view.dryRun);
+  renderIssues('dryRunIssueList', 'dryRunIssues', view.dryRun && view.dryRun.copies);
   $('resultCard').hidden = !view.configured;
   $('copyResult').textContent = describeCopy(view.copy);
   renderIssues('copyIssueList', 'copyIssues', view.copy && view.copy.failures);
@@ -117,6 +134,9 @@ function applyApproveState() {
   const state = approveState(view);
   $('approveBtn').disabled = state.disabled;
   $('approveHint').textContent = state.hint;
+  const dry = dryRunState(view);
+  $('dryRunBtn').disabled = dry.disabled;
+  $('dryRunHint').textContent = dry.hint;
 }
 
 function currentRows() {
@@ -136,7 +156,7 @@ async function busy(button, fn) {
     showMessage(error.message, 'red');
   } finally {
     button.disabled = false;
-    applyApproveState(); // 承認ボタンは、押せるかどうかを設定から決め直す
+    applyApproveState(); // 承認・ドライランのボタンは、押せるかどうかを設定から決め直す
   }
 }
 
@@ -146,8 +166,10 @@ async function checkConnection() {
     host: $('host').value,
     username: $('username').value,
     password: $('password').value,
+    ageDays: Number($('ageDays').value),
   });
   available = result.folders;
+  countCutoff = result.cutoff;
   renderFolders(folderRows(available, view ? view.folders : []));
   showMessage(`接続できました（フォルダ ${available.length} 個）。取り込むフォルダを選んで保存してください。`, 'green');
 }
@@ -187,11 +209,17 @@ async function approve() {
   showMessage('削除を承認し、削除のジョブを起動しました。結果はこの画面に出ます。', 'green');
 }
 
+async function dryRun() {
+  render(await apiSendJson(`${TOOL_API}/dry-run`, 'POST', {}));
+  showMessage('ドライランのジョブを起動しました。数え終わると、この画面に出ます（再読み込みで更新）。', 'green');
+}
+
 async function prepare() {
   $('checkBtn').addEventListener('click', () => busy($('checkBtn'), checkConnection));
   $('saveBtn').addEventListener('click', () => busy($('saveBtn'), save));
   $('removeBtn').addEventListener('click', () => busy($('removeBtn'), remove));
   $('approveBtn').addEventListener('click', () => busy($('approveBtn'), approve));
+  $('dryRunBtn').addEventListener('click', () => busy($('dryRunBtn'), dryRun));
   connectHelpTips();
   render(await apiGet(`${TOOL_API}/settings`));
 }

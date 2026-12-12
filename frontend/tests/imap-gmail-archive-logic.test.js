@@ -6,6 +6,9 @@ import {
   buildPayload,
   describeCopy,
   describeDelete,
+  describeDryRun,
+  describeOldCount,
+  dryRunState,
   folderRows,
   formatDateTime,
   initialKind,
@@ -28,9 +31,9 @@ describe('フォルダの選択欄', () => {
 
   it('保存済みが無ければ見当を入れ、ゴミ箱は出さない', () => {
     expect(folderRows(AVAILABLE, [])).toEqual([
-      { name: 'INBOX', label: 'INBOX', kind: '' },
-      { name: 'Sent Messages', label: 'Sent Messages', kind: 'sent' },
-      { name: 'Archive', label: 'Archive', kind: 'archive' },
+      { name: 'INBOX', label: 'INBOX', kind: '', oldCount: null },
+      { name: 'Sent Messages', label: 'Sent Messages', kind: 'sent', oldCount: null },
+      { name: 'Archive', label: 'Archive', kind: 'archive', oldCount: null },
     ]);
     expect(folderRows(AVAILABLE, undefined)[1].kind).toBe('sent');
   });
@@ -142,5 +145,58 @@ describe('前回の結果', () => {
       hint: '承認済みです。削除のジョブを待っています（動かないときは、もう一度押せます）。',
     });
     expect(approveState({ copy: done, deleteJobAvailable: true, delete: null })).toEqual({ disabled: false, hint: '' });
+  });
+});
+
+describe('ドライランと件数', () => {
+  it('接続の確認で数えた件数', () => {
+    expect(folderRows([{ name: 'A', label: 'A', special: null, oldCount: 1234 }], [])[0].oldCount).toBe(1234);
+    expect(describeOldCount({ oldCount: 1234 }, '2026-11-12')).toBe('2026-11-12 より前のメール 1,234 通');
+    expect(describeOldCount({ oldCount: 0 }, '2026-11-12')).toBe('2026-11-12 より前のメール 0 通');
+    expect(describeOldCount({ oldCount: 3 }, null)).toBe('');
+    expect(describeOldCount({ oldCount: null }, '2026-11-12')).toBe('');
+    expect(describeOldCount({}, '2026-11-12')).toBe('');
+  });
+
+  it('ドライランの結果', () => {
+    expect(describeDryRun(null)).toContain('まだドライランをしていません');
+    expect(describeDryRun({ pending: false })).toContain('まだドライランをしていません');
+    expect(describeDryRun({ pending: true, finished_at: 'x' })).toContain('ドライランを依頼しました。ジョブを待っています');
+    const done = {
+      finished_at: '2026-12-12T03:00:00Z',
+      cutoff: '2026-11-12',
+      to_copy: 5,
+      already: 3,
+      deletable: 2,
+      no_message_id: 0,
+    };
+    expect(describeDryRun(done)).toBe(
+      '2026-12-12 12:00: 2026-11-12 より前のメール: コピーする予定 5 通、' +
+        'Gmail にあるもの 3 通（うち Gmail のゴミ箱・迷惑メールに無いもの 2 通）'
+    );
+    expect(describeDryRun({ ...done, no_message_id: 1, incomplete: true })).toBe(
+      '2026-12-12 12:00: 2026-11-12 より前のメール: コピーする予定 5 通、' +
+        'Gmail にあるもの 3 通（うち Gmail のゴミ箱・迷惑メールに無いもの 2 通）、' +
+        'Message-ID が無いので取り込まないもの 1 通（時間切れで途中まで。もう一度押すと、最初から数え直します）'
+    );
+    expect(describeDryRun({ ...done, error: 'ログインできません' })).toBe(
+      '2026-12-12 12:00: 2026-11-12 より前のメールのドライランに失敗しました（ログインできません）'
+    );
+  });
+
+  it('ドライランのボタンの状態', () => {
+    expect(dryRunState({ dryRunJobAvailable: false })).toEqual({
+      disabled: true,
+      hint: 'この環境にはドライランのジョブがありません（本番で使えます）。',
+    });
+    expect(dryRunState({ dryRunJobAvailable: true, passwordSet: true, folders: [] }).disabled).toBe(true);
+    expect(dryRunState({ dryRunJobAvailable: true, passwordSet: true }).disabled).toBe(true);
+    expect(dryRunState({ dryRunJobAvailable: true, passwordSet: false }).hint).toBe(
+      '設定を保存すると、ドライランができます。'
+    );
+    expect(dryRunState({ dryRunJobAvailable: true, passwordSet: true, folders: [{}] })).toEqual({
+      disabled: false,
+      hint: '',
+    });
   });
 });

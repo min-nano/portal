@@ -223,6 +223,7 @@ gcloud run deploy portal-api \
 | `FIRESTORE_DATABASE` | （任意）共有設定の Firestore データベース名。既定 `(default)` | 同名のリポジトリ変数。未設定なら渡さない |
 | `CORS_ALLOWED_ORIGINS` | （任意）CORS 許可オリジン。既定 `http://localhost:5173` | 渡さない（Hosting のリライトで同一オリジンになるため本番では不要。ローカル開発用） |
 | `MAIL_ARCHIVE_DELETE_JOB` | （任意）[メールの取り込み](tools/imap-gmail-archive.md)の削除のジョブのリソース名（`projects/…/locations/…/jobs/mail-archive-delete`）。承認ボタンがこれを起動する。未設定なら承認ボタンは使えない | `MAIL_ARCHIVE_COPY_SA_EMAIL` が置かれていれば組み立てて渡す |
+| `MAIL_ARCHIVE_DRY_RUN_JOB` | （任意）[メールの取り込み](tools/imap-gmail-archive.md)のドライランのジョブのリソース名。ドライランのボタンがこれを起動する。未設定ならボタンは使えない | `MAIL_ARCHIVE_COPY_SA_EMAIL` が置かれていれば組み立てて渡す |
 
 `CLERK_ISSUER` と `CLERK_AUTHORIZED_PARTIES` に専用の変数を作らないのは、**同じ事実を 2 か所に書かない** ためです。issuer は Publishable Key から一意に決まり（`pk_<live|test>_<base64>` をデコードすると Frontend API のホスト名になる。`.github/scripts/clerk-issuer.sh`）、許可オリジンはフロントエンドが配信されるホスト名そのものです。プレフィックス（`pk_live_` / `pk_test_`）が期待と違えば、デプロイはエラーで止まります — 本番が開発インスタンスのトークンを受け付けたり、プレビューが本番インスタンスを向いたりしないように。
 
@@ -500,7 +501,8 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
 
 1. リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL` に上の 2 つのメールを置く
    （片方だけだとデプロイが止まります）。次の本番デプロイで `mail-archive-copy`・`mail-archive-delete` の
-   ジョブが作られ、portal-api に `MAIL_ARCHIVE_DELETE_JOB` が渡ります
+   ジョブと、ドライランの `mail-archive-dry-run` のジョブ（削除のジョブの SA で動く）が作られ、portal-api に
+   `MAIL_ARCHIVE_DELETE_JOB`・`MAIL_ARCHIVE_DRY_RUN_JOB` が渡ります
 2. 最初のデプロイの後に、ジョブを起動する権限を付け、Scheduler を作ります
 
 ```bash
@@ -509,6 +511,9 @@ for m in "serviceAccount:$API_SA" "serviceAccount:$COPY_SA"; do
   gcloud run jobs add-iam-policy-binding mail-archive-delete --region "$REGION" \
     --member "$m" --role roles/run.invoker --project "$PROJECT_ID"
 done
+# ドライランのジョブは、ドライランのボタン（portal-api）が起動する
+gcloud run jobs add-iam-policy-binding mail-archive-dry-run --region "$REGION" \
+  --member "serviceAccount:$API_SA" --role roles/run.invoker --project "$PROJECT_ID"
 # コピーのジョブは、Scheduler が週 1 回（月曜 3:00 JST）起動する
 gcloud run jobs add-iam-policy-binding mail-archive-copy --region "$REGION" \
   --member "serviceAccount:$SCHED_SA" --role roles/run.invoker --project "$PROJECT_ID"

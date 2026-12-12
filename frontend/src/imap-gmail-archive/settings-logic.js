@@ -25,6 +25,7 @@ export function folderRows(available, saved) {
       name: f.name,
       label: f.label,
       kind: chosen.size ? chosen.get(f.name) || '' : initialKind(f),
+      oldCount: typeof f.oldCount === 'number' ? f.oldCount : null,
     }));
 }
 
@@ -107,6 +108,42 @@ export function approveState(view) {
   }
   if (view.delete && view.delete.approved_cutoff) {
     return { disabled: false, hint: '承認済みです。削除のジョブを待っています（動かないときは、もう一度押せます）。' };
+  }
+  return { disabled: false, hint: '' };
+}
+
+/** 接続の確認で数えた、フォルダの対象の件数の書き方（数えていなければ空）。cutoff はサーバーが数えた境目。 */
+export function describeOldCount(row, cutoff) {
+  if (!cutoff || row.oldCount === null || row.oldCount === undefined) return '';
+  return `${cutoff} より前のメール ${row.oldCount.toLocaleString('ja-JP')} 通`;
+}
+
+/** 前回のドライランの結果の 1 行。 */
+export function describeDryRun(dr) {
+  if (!dr || (!dr.pending && !dr.finished_at)) {
+    return 'まだドライランをしていません。押すと、コピーする予定のメールを、何も書き込まずに数えます。';
+  }
+  if (dr.pending) {
+    return 'ドライランを依頼しました。ジョブを待っています（しばらくたっても変わらないときは、もう一度押してください）。';
+  }
+  const head = `${formatDateTime(dr.finished_at)}: ${dr.cutoff} より前のメール`;
+  if (dr.error) return `${head}のドライランに失敗しました（${dr.error}）`;
+  const parts = [
+    `コピーする予定 ${dr.to_copy} 通`,
+    `Gmail にあるもの ${dr.already} 通（うち Gmail のゴミ箱・迷惑メールに無いもの ${dr.deletable} 通）`,
+  ];
+  if (dr.no_message_id) parts.push(`Message-ID が無いので取り込まないもの ${dr.no_message_id} 通`);
+  const rest = dr.incomplete ? '（時間切れで途中まで。もう一度押すと、最初から数え直します）' : '';
+  return `${head}: ${parts.join('、')}${rest}`;
+}
+
+/** ドライランのボタンの状態。 */
+export function dryRunState(view) {
+  if (!view.dryRunJobAvailable) {
+    return { disabled: true, hint: 'この環境にはドライランのジョブがありません（本番で使えます）。' };
+  }
+  if (!view.passwordSet || !(view.folders || []).length) {
+    return { disabled: true, hint: '設定を保存すると、ドライランができます。' };
   }
   return { disabled: false, hint: '' };
 }
