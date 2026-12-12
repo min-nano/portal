@@ -97,7 +97,7 @@ export function toText(value) {
 /** 値を型にそろえる。配列は要素ごと。読めなければ null。 */
 export function toType(value, type, today = new Date()) {
   if (Array.isArray(value)) return value.map((item) => toType(item, type, today));
-  if (value === null || (typeof value === 'object' && value !== null)) return value;
+  if (value === null || typeof value === 'object') return value;
   if (type === '日時') return parseDateTime(value, today);
   if (type === '分') return parseMinutes(value);
   return String(value).trim();
