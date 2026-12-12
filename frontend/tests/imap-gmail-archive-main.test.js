@@ -251,6 +251,66 @@ describe('保存済みの設定', () => {
     expect($('dryRunIssueList').textContent).toBe('2026-11-01 09:00 Sent Messages「件名」'); // 理由の無い行は「:」を付けない
   });
 
+  it('ドライランを待っている間は結果を取りに行き、入力中の欄は消さない', async () => {
+    initial = savedView({ dryRun: { pending: true, requested_at: 'x' } });
+    vi.useFakeTimers();
+    try {
+      await open();
+      $('host').value = 'imap.example.com'; // 入力中
+      const done = { finished_at: '2026-12-12T03:00:00Z', cutoff: '2026-11-12', to_copy: 2, already: 1, deletable: 1 };
+      mocks.api
+        .mockResolvedValueOnce(savedView({ dryRun: { pending: true, requested_at: 'x' } }))
+        .mockRejectedValueOnce(new Error('network'))
+        .mockResolvedValueOnce(savedView({ dryRun: done }));
+      await vi.advanceTimersByTimeAsync(15000);
+      expect($('dryRunResult').textContent).toContain('ジョブを待っています');
+      await vi.advanceTimersByTimeAsync(15000); // 失敗しても次の回に取り直す
+      await vi.advanceTimersByTimeAsync(15000);
+      expect($('dryRunResult').textContent).toContain('コピーする予定 2 通');
+      expect($('host').value).toBe('imap.example.com');
+      const calls = mocks.api.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000); // 終わったら取りに行かない
+      expect(mocks.api.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('取りに行っている間にボタンで描き直されたら、取ってきた古い結果は捨てる', async () => {
+    initial = savedView({ dryRun: { pending: true, requested_at: 'x' } });
+    vi.useFakeTimers();
+    try {
+      await open();
+      let answer;
+      mocks.api.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+      await vi.advanceTimersByTimeAsync(15000); // 取りに行ったまま返ってこない
+      mocks.send.mockResolvedValueOnce(savedView({ dryRun: { pending: true, requested_at: 'y' } }));
+      $('dryRunBtn').click();
+      await vi.advanceTimersByTimeAsync(0);
+      answer(savedView({ dryRun: { finished_at: '2026-12-12T03:00:00Z', cutoff: '2026-11-12', to_copy: 9 } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect($('dryRunResult').textContent).toContain('ジョブを待っています');
+      mocks.api.mockResolvedValueOnce(savedView({ dryRun: { finished_at: '2026-12-12T04:00:00Z', cutoff: '2026-11-12', to_copy: 5 } }));
+      await vi.advanceTimersByTimeAsync(15000); // 描き直しのときに取り直しの予定は入れ直してある
+      expect($('dryRunResult').textContent).toContain('コピーする予定 5 通');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ドライランが長くかかったら、30 分で取りに行くのをやめる', async () => {
+    initial = savedView({ dryRun: { pending: true, requested_at: 'x' } });
+    vi.useFakeTimers();
+    try {
+      await open();
+      const before = mocks.api.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(31 * 60 * 1000);
+      expect(mocks.api.mock.calls.length - before).toBe(120);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ドライランのジョブが無い環境では押せない', async () => {
     initial = savedView({ dryRunJobAvailable: false });
     await open();

@@ -37,6 +37,14 @@ let view = null; // 最後に受け取った設定（サーバーの _view）
 let available = []; // IMAP のフォルダ（接続を確かめたものか、保存済みのもの）
 let countCutoff = null; // 接続の確認でフォルダの件数を数えた境目（数えていなければ null）
 
+// ドライランを待っている間は、結果を取りに行く（ジョブが書いた結果を、再読み込みせずに出す）。
+// 入力中の欄を消さないよう、取ってきた設定のうちドライランの分だけを入れ替える。
+const POLL_MS = 15000;
+const POLL_LIMIT = 120; // 30 分。それより長くかかったら、再読み込みで見てもらう
+let pollTimer = null;
+let polls = 0;
+let renders = 0; // 取りに行っている間に画面が描き直されたら、その結果（古い）は捨てる
+
 const $ = (id) => document.getElementById(id);
 
 function showMessage(text, color = '') {
@@ -119,14 +127,45 @@ function render(next) {
   $('removeBtn').hidden = !view.configured;
 
   $('dryRunCard').hidden = !view.configured;
-  $('dryRunResult').textContent = describeDryRun(view.dryRun);
-  renderIssues('dryRunIssueList', 'dryRunIssues', view.dryRun && view.dryRun.copies);
+  renderDryRun();
+  renders += 1;
+  watchDryRun();
   $('resultCard').hidden = !view.configured;
   $('copyResult').textContent = describeCopy(view.copy);
   renderIssues('copyIssueList', 'copyIssues', view.copy && view.copy.failures);
   $('deleteResult').textContent = describeDelete(view.delete);
   renderIssues('deleteIssueList', 'deleteIssues', view.delete && view.delete.skips);
   applyApproveState();
+}
+
+function renderDryRun() {
+  $('dryRunResult').textContent = describeDryRun(view.dryRun);
+  renderIssues('dryRunIssueList', 'dryRunIssues', view.dryRun && view.dryRun.copies);
+}
+
+function watchDryRun() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  if (view.dryRun && view.dryRun.pending && polls < POLL_LIMIT) {
+    pollTimer = setTimeout(pollDryRun, POLL_MS);
+  }
+}
+
+async function pollDryRun() {
+  polls += 1;
+  const seen = renders;
+  let next = null;
+  try {
+    next = await apiGet(`${TOOL_API}/settings`);
+  } catch {
+    // 一時的な失敗は次の回に取り直す
+  }
+  if (seen !== renders) return; // 押したボタンの結果で描き直された（そちらが新しい）
+  if (next) {
+    view = { ...view, dryRun: next.dryRun };
+    renderDryRun();
+  }
+  watchDryRun();
 }
 
 function applyApproveState() {
@@ -211,8 +250,9 @@ async function approve() {
 }
 
 async function dryRun() {
+  polls = 0; // 新しい依頼から 30 分
   render(await apiSendJson(`${TOOL_API}/dry-run`, 'POST', {}));
-  showMessage('ドライランのジョブを起動しました。数え終わると、この画面に出ます（再読み込みで更新）。', 'green');
+  showMessage('ドライランのジョブを起動しました。数え終わると、この画面に出ます。', 'green');
 }
 
 async function prepare() {
