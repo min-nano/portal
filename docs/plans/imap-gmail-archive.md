@@ -29,7 +29,7 @@ Firestore  mail_archive/<email>（設定・暗号文・前回の結果）。取�
 Cloud Scheduler（毎日 1 回）
   ▼
 mail-archive（Cloud Run ジョブ。portal-api と同じイメージ・別のサービスアカウント）
-  │ コピー: 予定日の来た利用者について、1 か月より古く Gmail に無いメールを、専用のラベルを付けて insert
+  │ コピー: 予定日の来た利用者について、1 か月より古く Gmail に無いメールを insert
   │ 削除  : 削除を承認されたものについて、Gmail にあると確かめたメールだけを IMAP から消す
   ▼
 IMAP サーバー  ／  Gmail（本人になりかわって、domain-wide delegation）
@@ -60,15 +60,14 @@ IMAP サーバー  ／  Gmail（本人になりかわって、domain-wide delega
 
 ジョブは毎日動き、前回のコピーから 1 か月たった利用者だけを処理します（初回は設定の保存の翌日）。
 
-1. Gmail の取り込み用のラベル（下記）の付いたメールを `messages.list(labelIds=<ラベル>, includeSpamTrash=true)`
-   で列挙し、それぞれの `Message-ID` を `messages.get(format=metadata, metadataHeaders=Message-ID)`
+1. Gmail のメールをすべて `messages.list(includeSpamTrash=true)` で列挙し、それぞれの `Message-ID` を `messages.get(format=metadata, metadataHeaders=Message-ID)`
    （バッチ要求でまとめる）で集める
 2. 設定したフォルダごとに読み取り専用（`EXAMINE`）で開き、`UID SEARCH BEFORE <今日 − 30 日>` で古いメールの UID を取る
 3. それらの `Message-ID` と大きさを `UID FETCH (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)] RFC822.SIZE FLAGS)` で取り、
    1 の集まりに無いものだけを `BODY.PEEK[]` で取る（`PEEK` なので既読の印は変わらない）
 4. Gmail の `users.messages.insert` に元のメール（RFC 822）をそのまま渡す
    * `internalDateSource=dateHeader`（Gmail での日付をメールの `Date` にする）
-   * ラベル: **取り込み用のラベルをいつも付ける**。送信済みのフォルダは `SENT` も、アーカイブは何も足さない
+   * ラベル: 送信済みのフォルダは `SENT`、アーカイブは付けない
      （受信トレイに入らず「すべてのメール」だけに入る）。IMAP で未読（`\Seen` が無い）なら `UNREAD`、`\Flagged` なら `STARRED`
    * 5 MB を超えるものは resumable upload
 
@@ -82,22 +81,23 @@ Gmail API の利用者ごとの上限は insert で毎秒 10 通程度）。
 ### 「まだ Gmail に無いもの」の判定
 
 **Gmail の中だけで判定します**（Firestore に取り込んだメールの一覧は持たない。メールが増えても膨らまない）。
-取り込むメールには必ず取り込み用のユーザーラベル（既定「IMAP から取り込み」）を付け、そのラベルの付いた
-メールの `Message-ID` と、IMAP のメールの `Message-ID` を突き合わせます。ラベルは初回に `labels.create` で作り、
-ID を設定に控えます（消されていれば作り直す）。
+Gmail のメールすべての `Message-ID` を集め、IMAP のメールの `Message-ID` と突き合わせます。
 
 Gmail を `rfc822msgid:` で検索する方法は採りません。検索（`q`）は `gmail.metadata` では使えず、
-`gmail.readonly`（**全社員の全メールの本文を読める**スコープ）が要るためです。ラベルで絞った一覧と
-ヘッダーの読み出しは `gmail.metadata` でできます。
+`gmail.readonly`（**全社員の全メールの本文を読める**スコープ）が要るためです。一覧とヘッダーの読み出しは
+`gmail.metadata` でできます。取り込んだものに専用のラベルを付けて絞る方法も考えましたが、取り込みが進むと
+Gmail のメールのほとんどが取り込んだものになり、絞る意味が無いので採りません。
 
-* insert した時点でラベルが付いているので、insert の直後にジョブが落ちても、次回は「ある」と分かる（重複しない）
+* 取り込んだ経路を問わないので、Gmail からも送っていたメールなど、**ポータルを通さずに Gmail にあるものも重複させない**
+* insert した時点で Gmail にあるので、insert の直後にジョブが落ちても、次回は「ある」と分かる（重複しない）
 * Gmail でゴミ箱に入れたものも「ある」とみなし、取り込み直さない（`includeSpamTrash=true`）
-* **Gmail でラベルを外されると、次の回にもう一度取り込まれて重複する**（画面でラベルを外さないよう案内する）
-* ポータルを通さずに同じメールが Gmail にあっても（Gmail からも送っていた、など）見分けず、重複する
 * **`Message-ID` の無いメールは突き合わせられないので取り込まず**、画面で知らせる（まれ）
 * IMAP の中に同じ `Message-ID` のメールが複数あれば、1 通だけ取り込む
 
-重複はメールが増えるだけで失われはしないので、本文を読めるスコープを持たないほうを選びます。
+代わりに、**ジョブのたびに Gmail の全メールのヘッダーを読みます**。`messages.get` は 1 通 5 単位で、Gmail API の
+利用者ごとの上限（毎秒 250 単位）では 10 万通でおよそ 30 分かかります。月に 1 度のジョブなので受け入れます
+（IMAP 側に対象のメールが 1 通も無ければ読まない）。前回の続きから差分だけを読む History API は、前回までの
+`Message-ID` の一覧をどこかに持つ必要があり、結局台帳を持つのと同じになるので使いません。
 
 ## 削除
 
@@ -105,10 +105,10 @@ Gmail を `rfc822msgid:` で検索する方法は採りません。検索（`q`�
 承認は「前回のコピーで対象にした日付（今日 − 30 日）より前のメール」に対して行い、Firestore には
 承認した日付の境目だけを残します。承認の後にコピーしたものは含みません。
 
-削除のたびに、コピーと同じく取り込み用のラベルのメールを列挙して `Message-ID` とラベルを集め、
+削除のたびに、コピーと同じく Gmail のメールを列挙して `Message-ID` とラベルを集め、
 IMAP のメール 1 通ごとに次を**すべて**確かめてから消します。どれかが合わなければ消さずに飛ばし、画面で知らせます。
 
-1. Gmail: 同じ `Message-ID` の、取り込み用のラベルの付いたメールがあり、`TRASH` と `SPAM` のラベルが無いこと
+1. Gmail: 同じ `Message-ID` のメールがあり、`TRASH` と `SPAM` のラベルが無いこと
    （利用者が Gmail で消したものは IMAP からも消さない）
 2. IMAP: `INTERNALDATE` が承認した境目より前で、`Message-ID` があること（無いものは取り込んでいないので消さない）
 
@@ -175,7 +175,7 @@ Firestore のドキュメントに置けるので、こちらを採ります（�
 | --- | --- | --- |
 | Firestore | 読み書き（既存） | 読み書き |
 | KMS の鍵 `imap-password` | **暗号化だけ** | **復号だけ** |
-| Domain-wide delegation | Drive・Docs（既存）。**Gmail は足さない** | **`gmail.insert`・`gmail.metadata`・`gmail.labels` だけ**。Drive は無し |
+| Domain-wide delegation | Drive・Docs（既存）。**Gmail は足さない** | **`gmail.insert` と `gmail.metadata` だけ**。Drive は無し |
 | 自分自身の署名（代理トークン用） | 既存 | 付ける |
 
 * Gmail のスコープは、ジョブのサービスアカウントのクライアント ID にだけ登録します（管理コンソールの
@@ -183,7 +183,7 @@ Firestore のドキュメントに置けるので、こちらを採ります（�
   Gmail に触れません
 * **domain-wide delegation はドメインの全員に効きます**（設定をした人だけに絞れない）。ジョブは設定のある
   利用者だけを処理しますが、権限としては全社員の Gmail にメールを足し、件名などのヘッダーを読めます
-  （本文は読めない）、ラベルを作れます。メールを消すことや送ることはできません
+  （本文は読めない）。メールを消すことや送ることはできません
 * portal-api のサービスアカウントが、ジョブのサービスアカウントになりすませない（`serviceAccountUser`
   や `serviceAccountTokenCreator` を付けない）ことを、セットアップの手順で確かめます
 
@@ -201,10 +201,10 @@ Firestore のドキュメントに置けるので、こちらを採ります（�
 | 場所 | 中身 |
 | --- | --- |
 | `backend/app/tools/imap_gmail_archive.py` | 設定の読み書き・接続の確認・削除の承認の API |
-| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert とラベルでの突き合わせ、KMS、ジョブの入口 |
+| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と `Message-ID` の突き合わせ、KMS、ジョブの入口 |
 | `frontend/src/imap-gmail-archive/` | 設定の画面と、前回の結果の表示 |
 | `docs/tools/imap-gmail-archive.md`・`docs/setup.md` | リリース時にこの文書から移す（KMS の鍵・ジョブの SA・委任のスコープ・Scheduler の手順） |
 
-テストでは IMAP サーバーと Gmail・KMS を偽物に差し替え、特に**削除の条件**（Gmail に無い・ゴミ箱にある・ラベルが無い・
+テストでは IMAP サーバーと Gmail・KMS を偽物に差し替え、特に**削除の条件**（Gmail に無い・ゴミ箱にある・
 `UIDVALIDITY` が変わった・`Message-ID` が無い・`UIDPLUS` が無くほかに `\Deleted` がある、のどれでも消さない）を
 1 つずつ確かめます。
