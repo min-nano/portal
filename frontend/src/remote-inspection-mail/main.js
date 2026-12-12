@@ -557,6 +557,13 @@ async function copyBody() {
 
 // --- Teams 会議 -------------------------------------------------------------
 
+// タイトル横の「Microsoft:」に、設定があるかを出す。
+function showMicrosoftName(text, configured) {
+  const nameEl = $('msName');
+  nameEl.textContent = text;
+  nameEl.className = configured ? 'name' : 'unset';
+}
+
 async function loadMicrosoft() {
   const button = $('teamsBtn');
   button.disabled = true;
@@ -565,15 +572,28 @@ async function loadMicrosoft() {
     $('msClientId').value = settings.clientId;
     $('msTenant').value = settings.tenant;
     if (!settings.clientId) {
+      showMicrosoftName('未設定', false);
       $('teamsStatus').textContent =
-        'Microsoft の設定がまだありません（下の「Microsoft の設定」）。会議のリンクなどは、直接貼り付けても構いません。';
+        'Microsoft の設定がまだありません（タイトル右の「Microsoft」の「設定」）。会議のリンクなどは、直接貼り付けても構いません。';
       $('microsoftBox').open = true;
       return;
     }
+    showMicrosoftName('設定済み', true);
     button.disabled = false;
   } catch (error) {
+    showMicrosoftName('取得できません', false);
     $('teamsStatus').textContent = `Microsoft の設定を読めませんでした: ${error.message}`;
   }
+}
+
+// 設定の欄の開け閉め。ボタンの aria-expanded を合わせ、開いたらフェデレーションの値を取る。
+function toggleMicrosoft() {
+  $('microsoftBox').open = !$('microsoftBox').open;
+}
+
+function onMicrosoftToggle() {
+  $('msBtn').setAttribute('aria-expanded', String($('microsoftBox').open));
+  loadFederation();
 }
 
 // フェデレーション資格情報に入れる値は、設定を開いたときに一度だけ取る
@@ -602,6 +622,7 @@ async function saveMicrosoft() {
     });
     showMessage('Microsoft の設定を保存しました。', 'green');
     $('teamsStatus').textContent = '';
+    $('microsoftBox').open = false; // まだ足りなければ、loadMicrosoft が開き直す
     await loadMicrosoft();
   } catch (error) {
     showMessage(error.message, 'red');
@@ -742,7 +763,8 @@ async function prepare() {
   $('mailForm').addEventListener('change', onEdit);
   $('teamsBtn').addEventListener('click', createMeeting);
   $('msSaveBtn').addEventListener('click', saveMicrosoft);
-  $('microsoftBox').addEventListener('toggle', loadFederation);
+  $('msBtn').addEventListener('click', toggleMicrosoft);
+  $('microsoftBox').addEventListener('toggle', onMicrosoftToggle);
   $('copyBtn').addEventListener('click', copyBody);
   // 画面の幅が変わると件名の折り返しも変わるので、高さを合わせ直す。
   window.addEventListener('resize', () => showSubject($('subject').value));

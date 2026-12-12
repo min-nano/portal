@@ -766,6 +766,38 @@ describe('Teams 会議', () => {
 });
 
 describe('Microsoft の設定', () => {
+  it('タイトル横に設定の有無を出し、「設定」で欄を開け閉めする', async () => {
+    expect($('msName').textContent).toBe('設定済み');
+    expect($('msName').className).toBe('name');
+    expect($('microsoftBox').open).toBe(false);
+    $('msBtn').click();
+    expect($('microsoftBox').open).toBe(true);
+    $('microsoftBox').dispatchEvent(new Event('toggle'));
+    expect($('msBtn').getAttribute('aria-expanded')).toBe('true');
+    $('msBtn').click();
+    $('microsoftBox').dispatchEvent(new Event('toggle'));
+    expect($('microsoftBox').open).toBe(false);
+    expect($('msBtn').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('未設定・読めないときは、タイトル横にそう出す', async () => {
+    answers['/microsoft'] = { clientId: '', tenant: '' };
+    await open();
+    expect($('msName').textContent).toBe('未設定');
+    expect($('msName').className).toBe('unset');
+    answers['/microsoft'] = new Error('boom');
+    await open();
+    expect($('msName').textContent).toBe('取得できません');
+  });
+
+  it('保存できたら、欄を閉じる', async () => {
+    $('microsoftBox').open = true;
+    $('msSaveBtn').click();
+    await flush();
+    await flush();
+    expect($('microsoftBox').open).toBe(false);
+  });
+
   it('保存して、設定を読み直す', async () => {
     $('msClientId').value = ' new-id ';
     $('msTenant').value = 'example.com';

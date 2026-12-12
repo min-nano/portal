@@ -1,4 +1,4 @@
-<!-- 雛形と読み取りの設定は滅多に変えないので、タイトル横に小さく置く（画面の幅が
+<!-- 雛形・読み取り・Microsoft の設定は滅多に変えないので、タイトル横に小さく置く（画面の幅が
      足りないときは折り返して次の行の右端に来る）。 -->
 <div class="page-head">
   <h2>リモート検査 案内メール</h2>
@@ -22,8 +22,42 @@
         設定
       </button>
     </div>
+    <!-- Teams 会議を作るアプリ（Entra ID）。押すと、タイトルの下に設定の欄を開く。 -->
+    <div class="template-chip">
+      <span class="label">Microsoft:</span>
+      <span id="msName" class="unset">確認中...</span>
+      <button type="button" id="msBtn" aria-expanded="false" aria-controls="microsoftBox"
+              title="Teams 会議を作るアプリ（Entra ID）の設定を開きます。">
+        設定
+      </button>
+    </div>
   </div>
 </div>
+
+<!-- Microsoft の設定（全員共通）。タイトル横の「Microsoft」の「設定」で開け閉めする
+     （details の見出しの行は隠し、閉じているときは欄ごと出さない）。 -->
+<details id="microsoftBox" class="microsoft-settings card">
+  <summary>Microsoft の設定（全員共通）</summary>
+  <h3>Microsoft の設定（全員共通）</h3>
+  <p class="hint">Entra ID の「アプリの登録」の値です。ポータルのサーバーがこのアプリとして、あなたの予定表に会議を作ります。登録のしかたはツールの説明書をご覧ください。</p>
+  <div class="field-grid">
+    <div class="field">
+      <label for="msClientId">アプリケーション（クライアント）ID</label>
+      <div class="field-row"><input type="text" id="msClientId" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="field">
+      <label for="msTenant">ディレクトリ（テナント）ID</label>
+      <div class="field-row"><input type="text" id="msTenant" autocomplete="off" spellcheck="false"></div>
+    </div>
+  </div>
+  <p class="hint">フェデレーション資格情報（アプリの登録 → 証明書とシークレット → フェデレーション資格情報 →「その他の発行者」）に入れる値:</p>
+  <ul class="hint federation">
+    <li>発行者: <code id="fedIssuer"></code></li>
+    <li>サブジェクト識別子: <code id="fedSubject"></code></li>
+    <li>対象ユーザー: <code id="fedAudience"></code></li>
+  </ul>
+  <button type="button" class="secondary" id="msSaveBtn">保存</button>
+</details>
 
 <form id="mailForm" onsubmit="return false;">
   <!-- 1. 委託元のシステムの画面を読む。ファイルはこの端末の中で読むだけ。 -->
@@ -92,27 +126,6 @@
         <div class="field-row"><input type="text" id="passcode" autocomplete="off"></div>
       </div>
     </div>
-    <details id="microsoftBox" class="microsoft-settings">
-      <summary>Microsoft の設定（全員共通）</summary>
-      <p class="hint">Entra ID の「アプリの登録」の値です。ポータルのサーバーがこのアプリとして、あなたの予定表に会議を作ります。登録のしかたはツールの説明書をご覧ください。</p>
-      <div class="field-grid">
-        <div class="field">
-          <label for="msClientId">アプリケーション（クライアント）ID</label>
-          <div class="field-row"><input type="text" id="msClientId" autocomplete="off" spellcheck="false"></div>
-        </div>
-        <div class="field">
-          <label for="msTenant">ディレクトリ（テナント）ID</label>
-          <div class="field-row"><input type="text" id="msTenant" autocomplete="off" spellcheck="false"></div>
-        </div>
-      </div>
-      <p class="hint">フェデレーション資格情報（アプリの登録 → 証明書とシークレット → フェデレーション資格情報 →「その他の発行者」）に入れる値:</p>
-      <ul class="hint federation">
-        <li>発行者: <code id="fedIssuer"></code></li>
-        <li>サブジェクト識別子: <code id="fedSubject"></code></li>
-        <li>対象ユーザー: <code id="fedAudience"></code></li>
-      </ul>
-      <button type="button" class="secondary" id="msSaveBtn">保存</button>
-    </details>
   </section>
 
   <!-- 3. メール。リンクを押すと、件名と本文の入ったメールの作成画面が開く。
