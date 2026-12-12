@@ -259,7 +259,8 @@ def test_delete_keeps_only_the_drive_folders_until_the_job_cleans_up(client, env
     env.docs[TEST_EMAIL].update(drive_export_folder_id="f1", drive_export_old_folders=old_folders)
     resp = client.delete(f"{URL}/settings")
     assert resp.status_code == 200 and resp.json()["configured"] is False and env.secrets == {}
-    assert env.docs[TEST_EMAIL].pop("removed_at").tzinfo is UTC
+    removed_at = env.docs[TEST_EMAIL].pop("removed_at")
+    assert removed_at.tzinfo is UTC
     assert env.docs[TEST_EMAIL] == {"removed": True, "drive_export_folder_id": "f1", "drive_export_old_folders": old_folders}
     # 画面には、消した設定として出す。設定し直すと、片付けを待っていたフォルダも引き継ぐ。
     assert client.get(f"{URL}/settings").json()["configured"] is False
@@ -308,7 +309,8 @@ def test_a_failed_delete_keeps_the_password(client, env, monkeypatch):
         raise settings_store.SettingsError("Firestore に書けません")
 
     monkeypatch.setattr(store, "delete", refuse)
-    assert client.delete(f"{URL}/settings").status_code == 500
+    resp = client.delete(f"{URL}/settings")
+    assert resp.status_code == 500
     assert env.secrets == {TEST_EMAIL: "app-pass"}
 
 
