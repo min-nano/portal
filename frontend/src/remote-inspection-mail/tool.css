@@ -45,6 +45,12 @@
   flex: 0 0 7.5rem;
 }
 
+/* 件名。折り返して全部見せ、高さは中身に合わせる（main.js）。 */
+.subject {
+  resize: none;
+  overflow: hidden;
+}
+
 /* 保存したページを選ぶボタンと、選んだファイルの名前を 1 行に並べる。 */
 .page-reading {
   display: flex;

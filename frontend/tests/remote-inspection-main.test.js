@@ -993,6 +993,18 @@ describe('本文のコピーと、長いリンク', () => {
     expect(message()).toContain('コピーできませんでした');
   });
 
+  it('件名は折り返す欄で、高さを中身に合わせる（画面の幅が変わったら合わせ直す）', () => {
+    const subject = $('subject');
+    expect(subject.tagName).toBe('TEXTAREA');
+    // jsdom は高さを測れない（0）ので、rows の高さのまま。
+    expect(subject.style.height).toBe('auto');
+    Object.defineProperty(subject, 'scrollHeight', { value: 70, configurable: true });
+    Object.defineProperty(subject, 'offsetHeight', { value: 46, configurable: true });
+    Object.defineProperty(subject, 'clientHeight', { value: 44, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    expect(subject.style.height).toBe('72px');
+  });
+
   it('リンクが長すぎれば、本文のコピーを勧める', async () => {
     edit(input('物件名'), 'い'.repeat(300));
     expect($('mailNote').textContent).toContain('本文をコピー');

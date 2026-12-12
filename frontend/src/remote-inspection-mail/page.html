@@ -132,7 +132,9 @@
     </div>
     <div class="field">
       <label for="subject">件名</label>
-      <div class="field-row"><input type="text" id="subject" readonly></div>
+      <!-- 1 行の入力欄にすると、iPhone の Safari では読み取り専用の欄を横に送れず、長い件名の
+           続きが見えない。折り返す欄にし、中身に合わせて高さを変える（main.js）。 -->
+      <textarea id="subject" class="subject" rows="1" readonly></textarea>
     </div>
     <div class="field">
       <label for="body">本文</label>

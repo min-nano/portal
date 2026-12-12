@@ -498,6 +498,15 @@ function resolve(name) {
   }
 }
 
+/** 件名を出し、欄の高さを中身に合わせる（長い件名は折り返して全部見せる）。 */
+function showSubject(text) {
+  const el = $('subject');
+  el.value = text;
+  el.style.height = 'auto';
+  // 画面に出ていない（高さを測れない）ときは、rows の高さのままにする。
+  if (el.scrollHeight) el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+}
+
 /** 入力が変わるたびに、件名・本文・リンクを作り直す。 */
 function updateMail() {
   const event = eventContent();
@@ -508,7 +517,7 @@ function updateMail() {
   const link = $('mailLink');
   const note = $('mailNote');
   if (state.templateText === null) {
-    $('subject').value = '';
+    showSubject('');
     $('body').value = '';
     link.removeAttribute('href');
     link.setAttribute('aria-disabled', 'true');
@@ -517,7 +526,7 @@ function updateMail() {
     return;
   }
   const mail = composeMail(state.templateText, resolve);
-  $('subject').value = mail.subject;
+  showSubject(mail.subject);
   $('body').value = mail.body;
   const url = mailtoUrl({ ...recipientsOf(state.values, state.overrides), ...mail });
   link.href = url;
@@ -735,6 +744,8 @@ async function prepare() {
   $('msSaveBtn').addEventListener('click', saveMicrosoft);
   $('microsoftBox').addEventListener('toggle', loadFederation);
   $('copyBtn').addEventListener('click', copyBody);
+  // 画面の幅が変わると件名の折り返しも変わるので、高さを合わせ直す。
+  window.addEventListener('resize', () => showSubject($('subject').value));
   connectHelpTips();
 
   const notices = [];
