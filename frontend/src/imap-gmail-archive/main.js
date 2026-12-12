@@ -56,19 +56,17 @@ function showMessage(text, color = '') {
 function renderFolders(rows) {
   const box = $('folders');
   box.textContent = '';
-  rows.forEach((row) => {
-    const line = document.createElement('label');
-    line.className = 'archive-folder';
-    const name = document.createElement('span');
+  // ほかの欄と同じ形（ラベルが上、選択が真ん中、件数が下）にして、桝目に並べる。
+  rows.forEach((row, i) => {
+    const field = document.createElement('div');
+    field.className = 'field';
+    const name = document.createElement('label');
+    name.htmlFor = `folder-${i}`;
     name.textContent = row.label;
-    const count = describeOldCount(row, countCutoff);
-    if (count) {
-      const small = document.createElement('small');
-      small.className = 'archive-count';
-      small.textContent = count;
-      name.append(small);
-    }
+    const fieldRow = document.createElement('div');
+    fieldRow.className = 'field-row';
     const select = document.createElement('select');
+    select.id = `folder-${i}`;
     select.dataset.name = row.name;
     select.dataset.label = row.label;
     KIND_OPTIONS.forEach(([value, text]) => {
@@ -78,8 +76,16 @@ function renderFolders(rows) {
       select.appendChild(option);
     });
     select.value = row.kind;
-    line.append(name, select);
-    box.appendChild(line);
+    fieldRow.append(select);
+    field.append(name, fieldRow);
+    const count = describeOldCount(row, countCutoff);
+    if (count) {
+      const hint = document.createElement('p');
+      hint.className = 'hint archive-count';
+      hint.textContent = count;
+      field.append(hint);
+    }
+    box.appendChild(field);
   });
   $('foldersHint').hidden = rows.length > 0;
 
