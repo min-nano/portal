@@ -1,0 +1,185 @@
+/* リモート検査 案内メール作成ツールにしか出てこない形。
+ *
+ * 骨組み（styles/layout.css）と部品（styles/components.css）で足りるものは
+ * ここには書かない。色・余白・字送りは必ず styles/tokens.css の変数を使う。 */
+
+/* カードの中のかたまり（見出し・欄・ボタン・説明）は、同じ間隔で縦に積む。
+   かたまりごとの上下の余白に任せると、ボタンの上だけ詰まる・空の説明の行の
+   ぶんだけ空く、といった不揃いが出るため。空の説明の行と、まだ欄の無い桝目
+   （ページを読む前の入力欄）は場所を取らない。 */
+#mailForm > .card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+#mailForm > .card > * {
+  margin: 0;
+}
+
+#mailForm > .card > .hint:empty,
+#mailForm > .card > .field-grid:empty {
+  display: none;
+}
+
+/* 会議の日時と長さ。値の長さに合わせた幅で横に並べ、入りきらなければ折り返す
+   （1 欄で 1 行を使うと、短い値の欄が無駄に大きくなる）。 */
+.meeting-time {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s-3);
+}
+
+/* 幅は、狭い電話（幅 375px）でも日付と時刻が 1 行に入り、時刻が 12 時間制
+   （「04:00 PM」）で出るブラウザでも切れない大きさ。 */
+.meeting-time .field-date {
+  flex: 0 0 9.75rem;
+}
+
+.meeting-time .field-time {
+  flex: 0 0 9rem;
+}
+
+.meeting-time .field-minutes {
+  flex: 0 0 7.5rem;
+}
+
+/* 件名。折り返して全部見せ、高さは中身に合わせる（main.js）。 */
+.subject {
+  resize: none;
+  overflow: hidden;
+}
+
+/* 保存したページを選ぶボタンと、選んだファイルの名前を 1 行に並べる。 */
+.page-reading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.page-reading .hint {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Microsoft の設定のダイアログ。見出し（× 付き）・中身・ボタンの縦並びで、Drive のファイル
+   選択（styles/components.css の .drive-picker）と同じ形にする。中身だけがスクロールする。
+   スマホでは画面いっぱいに広げ、広い画面では中身に合わせた高さにする。 */
+.app-dialog.microsoft-settings {
+  display: none;
+  flex-direction: column;
+  gap: var(--s-3);
+  width: min(40rem, calc(100vw - 2rem));
+  max-height: min(40rem, calc(100dvh - 2rem));
+  padding: var(--s-4);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.app-dialog.microsoft-settings[open] {
+  display: flex;
+}
+
+@media (max-width: 640px) {
+  .app-dialog.microsoft-settings {
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+    /* ノッチやホームバーの下にボタンが潜らないようにする。 */
+    padding-top: max(var(--s-3), env(safe-area-inset-top));
+    padding-bottom: max(var(--s-3), env(safe-area-inset-bottom));
+  }
+}
+
+.microsoft-settings-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.microsoft-settings-body > *,
+.microsoft-settings .dialog-actions {
+  margin: 0;
+}
+
+/* .app-dialog label の上の余白は、欄を間隔で並べるので要らない。 */
+.app-dialog.microsoft-settings label {
+  margin: 0 0 var(--s-1);
+}
+
+/* 予定に書く件名と本文の見本。改行を残して見せる。 */
+.memo summary {
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.memo pre {
+  margin: var(--s-2) 0 0;
+  padding: var(--s-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: var(--fs-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.microsoft-settings code {
+  overflow-wrap: anywhere;
+}
+
+.microsoft-settings .federation {
+  padding-left: var(--s-4);
+}
+
+/* メールの作成画面を開くリンク。押せることが分かるよう、主ボタンと同じ形にする。 */
+.mail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.mail-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tap);
+  padding: 0 var(--s-4);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text-inverse);
+  background: var(--brand-600);
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  text-decoration: none;
+  transition: background var(--dur) var(--ease);
+}
+
+.mail-link:hover {
+  background: var(--brand-700);
+}
+
+.mail-link[aria-disabled='true'] {
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+/* タイトル横の「雛形」と「読み取り」。2 つを右に寄せて並べ、狭ければ折り返す。 */
+.head-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s-2) var(--s-4);
+}

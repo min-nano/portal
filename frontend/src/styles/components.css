@@ -149,6 +149,8 @@ input[type='text'],
 input[type='search'],
 input[type='number'],
 input[type='date'],
+input[type='time'],
+input[type='url'],
 select,
 textarea {
   width: 100%;
@@ -221,8 +223,9 @@ input[type='number'] {
   -moz-appearance: textfield;
 }
 
-/* iOS Safari は日付欄の高さが他の入力欄とずれるので、行の高さを揃える。 */
-input[type='date'] {
+/* iOS Safari は日付・時刻の欄の高さが他の入力欄とずれるので、行の高さを揃える。 */
+input[type='date'],
+input[type='time'] {
   min-height: var(--tap);
 }
 

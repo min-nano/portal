@@ -44,6 +44,10 @@
   足場は [tools/wall-quantity-calculator.md](../tools/wall-quantity-calculator.md) の「なぜ計算を写したのか」。
 - **面材張り大壁 計算ツール**: 真壁・床/屋根の水平構面（グレー本 3.4〜3.6）と、
   面材・釘・枠材のマスタからの選択。
+- **リモート検査 案内メール作成ツール**: 保存の手間を省くなら、委託元の画面の上で動かす
+  ブックマークレット（画面から拾った値だけをポータルへ渡す）。サーバーから委託元のシステムを
+  読みに行く形は、ID とパスワードを預かること・IP の制限・委託元の了解が要ることから採らない
+  （[tools/remote-inspection-mail.md](../tools/remote-inspection-mail.md) の「なぜ保存したファイルなのか」）。
 
 ## AI（Gemini API）連携による自動化
 

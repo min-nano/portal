@@ -47,6 +47,7 @@ class FakeDrive:
         self.created = []  # (folder_id, name, bytes, mime)
         self.updated = []  # (file_id, bytes, mime)
         self.replaced = []  # replace_all_text に渡された置換表
+        self.exports = []  # export_file に渡された (file_id, mime)
 
     def configure_template(self, folder_id="folder-1", file_name="雛形.xlsx"):
         self.settings[TOOL] = {
@@ -161,9 +162,11 @@ def drive(monkeypatch):
         return {"id": f"copy-of-{file_id}", "name": name}
 
     monkeypatch.setattr(google_drive, "copy_file", copy_file)
-    monkeypatch.setattr(
-        google_drive, "export_file", lambda session, fid, mime: fake.export_bytes
-    )
+    def export_file(session, fid, mime, context="PDF への書き出し"):
+        fake.exports.append((fid, mime))
+        return fake.export_bytes
+
+    monkeypatch.setattr(google_drive, "export_file", export_file)
     monkeypatch.setattr(
         google_drive,
         "download_file",

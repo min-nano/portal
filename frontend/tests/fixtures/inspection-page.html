@@ -1,0 +1,66 @@
+<!DOCTYPE html><html><head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>検査の画面（テスト用の架空のページ）</title>
+</head><body>
+<!-- 読み取りの仕組みを確かめるための、架空のシステムの架空のページ。委託元の
+     システムの画面の作り（見出しの文言・class・id）は写していない。読み取りの
+     設定は inspection-rules.txt。名前・住所・電話番号・メールアドレスはすべて
+     架空（example.com / 555）。 -->
+<p class="who">ログイン中：検査　太郎</p>
+<table class="summary">
+  <tr><th>案件番号</th><td>000000000001</td></tr>
+  <tr><th>案件名</th><td>（仮称）見本町一丁目&nbsp;計画</td></tr>
+  <tr><th>所在地</th><td>架空県見本市見本町一丁目２番３</td></tr>
+</table>
+
+<section class="notes">
+  <h4>連絡</h4>
+  <div class="notes-body">■リモート検査■<br>躯体検査：１２/４（金）１０：３０<br><br><br><br>見本  花子 様<br>555-0100<br>hanako@example.com<br><br>連絡事項：現場の明るさは確保済み</div>
+</section>
+
+<table class="contacts">
+  <tr>
+    <td>通知先1</td><td>first@example.com</td>
+    <td>通知先2</td><td>HANAKO@example.com</td>
+  </tr>
+  <tr>
+    <td>通知先3</td><td>&nbsp;</td>
+    <td>通知先10</td><td>tenth@example.com</td>
+  </tr>
+  <tr>
+    <td>施工会社</td><td>株式会社　見本工務店</td>
+    <td>電話</td><td>555-0101</td>
+  </tr>
+  <tr><td>担当者</td><td>窓口  一郎</td></tr>
+  <tr><td>担当者携帯</td><td>555-0102</td></tr>
+</table>
+
+<table class="steps">
+  <tr><th>工程</th><th>予定</th><th>検査員</th><th>遠隔</th></tr>
+  <tr>
+    <td class="step-name"><a href="#">図書確認</a></td>
+    <td class="step-date">2026/10/01</td>
+    <td class="step-who"><span>審査室</span></td>
+    <td class="step-remote"></td>
+  </tr>
+  <tr>
+    <td class="step-name"><a href="#">第1回検査（基礎配筋）</a></td>
+    <td class="step-date"><input type="text" readonly value="2026/11/05 14:30"></td>
+    <td class="step-who"><span>別の　検査員</span></td>
+    <td class="step-remote">－</td>
+  </tr>
+  <tr>
+    <td class="step-name"><a href="#">第2回検査（構造［躯体］）</a></td>
+    <td class="step-date"><input type="text" readonly value="2026/12/4 10:30"></td>
+    <td class="step-who"><span>検査　太郎</span></td>
+    <td class="step-remote"><span>○</span></td>
+  </tr>
+</table>
+
+<!-- 工程ごとの進捗。表の行の外にあり、工程と同じ順に並ぶ。 -->
+<ul class="progress">
+  <li class="step-progress">進み具合：完了</li>
+  <li class="step-progress">進み具合：保留</li>
+  <li class="step-progress">進み具合：日程決定</li>
+</ul>
+</body></html>

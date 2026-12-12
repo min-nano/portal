@@ -13,6 +13,7 @@
 | [面材張り大壁 計算ツール](docs/tools/timber-panel-shear-calculator.md) | グレー本 3.3・3.2 の計算をして、計算書の PDF を作る |
 | [小規模木造建築物 必要壁量 計算ツール](docs/tools/wall-quantity-calculator.md) | 日本住宅・木材技術センターの表計算ツールに記入した Excel を作る |
 | [PDF 結合ツール](docs/tools/pdf-book-merger.md) | PDF をいくつも 1 つに結合して確かめる |
+| [リモート検査 案内メール作成ツール](docs/tools/remote-inspection-mail.md) | Teams 会議を作り、Drive の雛形から案内メールの作成画面を開く |
 
 これから作るものは [docs/plans/roadmap.md](docs/plans/roadmap.md) にあります。
 

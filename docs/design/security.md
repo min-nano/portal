@@ -11,6 +11,8 @@
    - Drive への保存と Google ドキュメントの雛形の書き換えは、その操作のときだけ、同じ代理で書き込み用のトークン（`drive` と `documents` をまとめて）を取って行う。書けるのは本人が書ける場所だけ（スコープの使い分けは [セットアップの「3. Domain-wide delegation」](../setup.md#3-domain-wide-delegation代理アクセス)）。
    - アクセストークンはブラウザへ渡さない。例外は PDF 結合ツールだけで、数百 MB の PDF を Drive から直接読むために、読み取り専用（`drive.readonly`）のトークンを渡す（[tools/pdf-book-merger.md](../tools/pdf-book-merger.md)）。
 
+Microsoft 365 の予定表（Teams 会議）も、同じ考え方で**確認したメールアドレスの社員のメールボックス**に、バックエンドがアプリの権限で書き込みます（Microsoft にサインインはさせない）。シークレットは持たず、ランタイム SA の Google の ID トークンを Entra ID に信頼させて Microsoft のトークンを得ます。アプリが届くメールボックスは、Exchange Online の RBAC for Applications で担当者のグループに絞ります（[tools/remote-inspection-mail.md](../tools/remote-inspection-mail.md#teams-会議)）。
+
 ファイルを選ぶ画面はポータル自前の **Drive のファイル選択ダイアログ** です。一覧も上と同じ代理アクセス（`drive.readonly`）でバックエンドが取るので、出てくるのは本人が Drive で見られるものだけです。ブラウザから届くのは選ばれたファイル ID だけなので、種類・ゴミ箱・親フォルダの確認と実際の読み書きは、サーバー側の代理アクセスで行います（[platform.md](platform.md#drive-のファイル選択) の「Drive のファイル選択」参照）。
 
 全利用者共通の設定（雛形フォルダ ID・ファイル名、ポータルの名前とロゴ）は **Firestore** に保存します。人が直接編集できる Drive 上の JSON ファイルと違い、管理ユーザーの誤操作で設定が壊れるリスクがなく、アクセスはランタイム SA の IAM（`roles/datastore.user`）だけで完結します。delegation のスコープも広げません。保存先は環境（チャンネル）ごとに分かれています（[セットアップ](../setup.md#5-共有設定firestore)の「共有設定（Firestore）」参照）。

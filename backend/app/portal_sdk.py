@@ -231,6 +231,19 @@ class Template:
         "雛形が未設定です。画面の「雛形を設定」から、"
         "Google Drive 上の雛形ファイルを選択してください。"
     )
+    #: 共有設定に覚えるときの名前（<key>_folder_id・<key>_file_name）。1 つのツールが
+    #: Drive のファイルを 2 つ以上覚えるときに、2 つ目からは別の名前を付ける。
+    key: str = "template"
+    #: 利用者に見せる文言での呼び名。
+    noun: str = "雛形"
+
+    @property
+    def _folder_key(self) -> str:
+        return f"{self.key}_folder_id"
+
+    @property
+    def _name_key(self) -> str:
+        return f"{self.key}_file_name"
 
     def settings(self) -> dict:
         """このツールの共有設定を読む。"""
@@ -239,17 +252,17 @@ class Template:
     def status(self, settings: dict | None = None) -> dict:
         """設定の状態（GET /template の応答）。未設定でも失敗にはしない。"""
         settings = self.settings() if settings is None else settings
-        file_name = settings.get("template_file_name", "")
+        file_name = settings.get(self._name_key, "")
         return {
-            "configured": bool(settings.get("template_folder_id") and file_name),
+            "configured": bool(settings.get(self._folder_key) and file_name),
             "fileName": file_name,
         }
 
     def require(self, settings: dict | None = None) -> tuple[str, str]:
         """雛形の置き場所を返す。未設定なら 409 で止める。"""
         settings = self.settings() if settings is None else settings
-        folder_id = settings.get("template_folder_id", "")
-        file_name = settings.get("template_file_name", "")
+        folder_id = settings.get(self._folder_key, "")
+        file_name = settings.get(self._name_key, "")
         if not folder_id or not file_name:
             raise self.error(self.unconfigured_message, 409)
         return folder_id, file_name
@@ -270,15 +283,32 @@ class Template:
         if not parents:
             raise self.error(
                 "選択したファイルの親フォルダを特定できませんでした。"
-                "マイドライブ直下ではなくフォルダ内に雛形を置いてください。"
+                f"マイドライブ直下ではなくフォルダ内に{self.noun}を置いてください。"
             )
 
         name = meta.get("name", "")
+        # ツールが同じ設定にほかの値（雛形以外の設定）を持っていても消さない。
         set_settings(
             self.tool_id,
-            {"template_folder_id": parents[0], "template_file_name": name},
+            {
+                **self.settings(),
+                self._folder_key: parents[0],
+                self._name_key: name,
+            },
         )
         return {"fileName": name, "folderId": parents[0]}
+
+    def latest(self, session) -> dict:
+        """今の雛形（フォルダ内の同名ファイルのうち最新のもの）のメタデータ。
+
+        未設定なら 409。種類が違えば（同じ名前で別の種類のファイルが置き直された）
+        409。設定のときは種類を確かめているので、後者は置き直されたときだけ起こる。
+        """
+        folder_id, file_name = self.require()
+        latest = google_drive.find_latest_file(session, folder_id, file_name)
+        if latest.get("mimeType") != self.mime_type:
+            raise self.error(self.wrong_type_message, 409)
+        return latest
 
     def preview(self, session) -> Response:
         """今の雛形の中身を、画面のポップアップで見せる形で返す（GET /template/preview）。
@@ -294,13 +324,7 @@ class Template:
         .xlsx は Drive が PDF へ書き出せないので、表にして返す。どちらも
         雛形が差し替わればすぐ変わるので、キャッシュさせない。
         """
-        folder_id, file_name = self.require()
-        latest = google_drive.find_latest_file(session, folder_id, file_name)
-        if latest.get("mimeType") != self.mime_type:
-            # 同じフォルダに同じ名前で別の種類のファイルが置かれた（設定のときは
-            # 種類を確かめているので、置き直されたときだけ起こる）。
-            raise self.error(self.wrong_type_message, 409)
-
+        latest = self.latest(session)
         headers = {"Cache-Control": "no-store"}
         if self.mime_type == google_drive.GOOGLE_DOC_MIME:
             pdf = google_drive.export_file(session, latest["id"], google_drive.PDF_MIME)

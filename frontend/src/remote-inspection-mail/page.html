@@ -1,0 +1,169 @@
+<!-- 雛形・読み取り・Microsoft の設定は滅多に変えないので、タイトル横に小さく置く（画面の幅が
+     足りないときは折り返して次の行の右端に来る）。 -->
+<div class="page-head">
+  <h2>リモート検査 案内メール</h2>
+  <div class="head-chips">
+    <div class="template-chip">
+      <span class="label">雛形:</span>
+      <!-- 押すと雛形の中身をポップアップで見られる（../template-preview.js）。 -->
+      <button type="button" id="templateName" class="name" disabled>確認中...</button>
+      <button type="button" id="templateBtn"
+              title="案内文の雛形（Google ドキュメント）を Drive から選びます。">
+        設定
+      </button>
+    </div>
+    <!-- 委託元の画面のどこに何があるか。画面の作りを公開リポジトリに載せないため、
+         Drive の Google ドキュメントに書く（reading-rules.js）。 -->
+    <div class="template-chip">
+      <span class="label">読み取り:</span>
+      <button type="button" id="readerName" class="name" disabled>確認中...</button>
+      <button type="button" id="readerBtn"
+              title="読み取りの設定（Google ドキュメント）を Drive から選びます。">
+        設定
+      </button>
+    </div>
+    <!-- Teams 会議を作るアプリ（Entra ID）。押すと、設定のダイアログを開く。 -->
+    <div class="template-chip">
+      <span class="label">Microsoft:</span>
+      <span id="msName" class="unset">確認中...</span>
+      <button type="button" id="msBtn" aria-haspopup="dialog"
+              title="Teams 会議を作るアプリ（Entra ID）の設定を開きます。">
+        設定
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Microsoft の設定（全員共通）。タイトル右の「Microsoft」の「設定」で開くダイアログ
+     （Drive のファイル選択と同じ形。main.js）。 -->
+<dialog id="microsoftBox" class="app-dialog microsoft-settings" aria-labelledby="msTitle">
+  <div class="drive-picker-head">
+    <h3 id="msTitle">Microsoft の設定（全員共通）</h3>
+    <button type="button" class="secondary drive-picker-close" id="msCloseBtn" aria-label="閉じる">×</button>
+  </div>
+  <div class="microsoft-settings-body">
+    <p class="hint">Entra ID の「アプリの登録」の値です。ポータルのサーバーがこのアプリとして、あなたの予定表に会議を作ります。登録のしかたはツールの説明書をご覧ください。</p>
+    <div class="field">
+      <label for="msClientId">アプリケーション（クライアント）ID</label>
+      <div class="field-row"><input type="text" id="msClientId" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="field">
+      <label for="msTenant">ディレクトリ（テナント）ID</label>
+      <div class="field-row"><input type="text" id="msTenant" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <p class="hint">フェデレーション資格情報（アプリの登録 → 証明書とシークレット → フェデレーション資格情報 →「その他の発行者」）に入れる値:</p>
+    <ul class="hint federation">
+      <li>発行者: <code id="fedIssuer"></code></li>
+      <li>サブジェクト識別子: <code id="fedSubject"></code></li>
+      <li>対象ユーザー: <code id="fedAudience"></code></li>
+    </ul>
+    <p class="dialog-error" id="msError" role="alert"></p>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" id="msSaveBtn">保存</button>
+    <button type="button" class="secondary" id="msCancelBtn">キャンセル</button>
+  </div>
+</dialog>
+
+<form id="mailForm" onsubmit="return false;">
+  <!-- 1. 委託元のシステムの画面を読む。ファイルはこの端末の中で読むだけ。 -->
+  <section class="card">
+    <h3>1. 物件の情報を読む</h3>
+    <div class="page-reading help-host">
+      <button type="button" class="secondary" id="pageBtn" disabled>保存したページを選ぶ</button>
+      <span class="help">
+        <button type="button" class="help-btn" aria-label="保存したページの説明" aria-expanded="false" aria-controls="helpPage">?</button>
+        <span class="help-body" id="helpPage">委託元のシステムの、物件と検査の情報が載った画面を、ブラウザの「ページを保存」で保存したファイルを選びます。Safari（Mac・iPhone・iPad）は「Web アーカイブ」、Chrome・Edge は「ウェブページ、1 つのファイル」か「ウェブページ、HTML のみ」で保存してください。ファイルはこの端末の中で読むだけで、どこにも送りません。</span>
+      </span>
+      <span id="pageName" class="hint"></span>
+    </div>
+    <p id="readerStatus" class="hint"></p>
+    <input type="file" id="pageInput" accept=".webarchive,.mhtml,.mht,.html,.htm" hidden>
+
+    <!-- 入力欄は、読み取りの設定の名前と、雛形にだけ出てくる名前から作る（main.js）。 -->
+    <div class="field-grid" id="fields"></div>
+  </section>
+
+  <!-- 2. Teams 会議。作った予定は本人の予定表にだけ入る（招待は送らない）。 -->
+  <section class="card">
+    <h3>2. Teams 会議</h3>
+    <!-- 会議の日時と長さ。読み取りの設定に「会議開始日時」「会議終了日時」「会議の長さ」が
+         あればそこから入り、無ければここで入れる。 -->
+    <div class="meeting-time">
+      <div class="field field-date">
+        <label for="date">検査日</label>
+        <div class="field-row"><input type="date" id="date"></div>
+      </div>
+      <div class="field field-time">
+        <label for="time">開始時刻</label>
+        <div class="field-row"><input type="time" id="time" step="300"></div>
+      </div>
+      <div class="field field-minutes">
+        <label for="duration">会議の長さ</label>
+        <div class="field-row">
+          <input type="number" id="duration" inputmode="numeric" min="5" max="480" step="5">
+          <span class="unit">分</span>
+        </div>
+      </div>
+    </div>
+    <div class="help-host">
+      <button type="button" id="teamsBtn">Teams 会議を作る</button>
+      <span class="help">
+        <button type="button" class="help-btn" aria-label="Teams 会議の説明" aria-expanded="false" aria-controls="helpTeams">?</button>
+        <span class="help-body" id="helpTeams">検査の日時に Teams 会議付きの予定をあなたの予定表へ作り（Microsoft へのサインインは要りません）、会議のリンク・会議 ID・パスコードを下の欄に入れます。出席者は入れないので、招待のメールは送られません。会議を別に作ったときは、下の欄へ直接貼り付けても構いません。</span>
+      </span>
+    </div>
+    <p id="teamsStatus" class="hint"></p>
+    <details class="memo">
+      <summary>予定に書く件名と本文</summary>
+      <pre id="eventPreview"></pre>
+    </details>
+    <div class="field-grid">
+      <div class="field">
+        <label for="joinUrl">会議のリンク</label>
+        <div class="field-row"><input type="url" id="joinUrl" autocomplete="off"></div>
+      </div>
+      <div class="field field-narrow">
+        <label for="meetingId">会議 ID</label>
+        <div class="field-row"><input type="text" id="meetingId" autocomplete="off"></div>
+      </div>
+      <div class="field field-narrow">
+        <label for="passcode">パスコード</label>
+        <div class="field-row"><input type="text" id="passcode" autocomplete="off"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. メール。リンクを押すと、件名と本文の入ったメールの作成画面が開く。
+       送るのは利用者自身（自動では送らない）。 -->
+  <section class="card">
+    <h3>3. 案内メール</h3>
+    <!-- 宛先と CC。読み取りの設定に「宛先[]」「CC[]」があればそこから入る。 -->
+    <div class="field-grid">
+      <div class="field">
+        <label for="to">宛先</label>
+        <div class="field-row"><input type="text" id="to" inputmode="email" autocomplete="off" placeholder="カンマ区切り"></div>
+      </div>
+      <div class="field">
+        <label for="cc">CC</label>
+        <div class="field-row"><input type="text" id="cc" inputmode="email" autocomplete="off" placeholder="カンマ区切り"></div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="subject">件名</label>
+      <!-- 1 行の入力欄にすると、iPhone の Safari では読み取り専用の欄を横に送れず、長い件名の
+           続きが見えない。折り返す欄にし、中身に合わせて高さを変える（main.js）。 -->
+      <textarea id="subject" class="subject" rows="1" readonly></textarea>
+    </div>
+    <div class="field">
+      <label for="body">本文</label>
+      <textarea id="body" rows="14" readonly></textarea>
+    </div>
+    <p id="mailNote" class="hint"></p>
+    <div class="mail-actions">
+      <a id="mailLink" class="mail-link" aria-disabled="true">メールを作成</a>
+      <button type="button" class="secondary" id="copyBtn" disabled>本文をコピー</button>
+    </div>
+  </section>
+</form>
+<div id="message"></div>
