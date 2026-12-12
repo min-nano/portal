@@ -22,9 +22,11 @@ IMAP のメールボックス（iCloud メールなど）の**送信済みとア
   ▼
 portal-api（Cloud Run サービス）
   │ 1. IMAP にログインできるか確かめ、フォルダの一覧を返す
-  │ 2. パスワードを Cloud KMS で暗号化して Firestore へ（平文は残さない。以後は復号できない）
+  │ 2. パスワードを Secret Manager の本人用のシークレットへ書く（書けるが、読めない）
+  │ 3. 設定を Firestore へ
   ▼
-Firestore  mail_archive/<email>（設定・暗号文・前回の結果）。取り込んだメールの一覧は持たない
+Secret Manager  imap-password--<チャンネル>--<メールアドレスのハッシュ>（パスワード）
+Firestore       mail_archive/<email>（設定・前回の結果）。パスワードと、取り込んだメールの一覧は持たない
 
 Cloud Scheduler（毎日 1 回）
   ▼
@@ -56,7 +58,7 @@ mail-archive-delete（Cloud Run ジョブ。画面の承認ボタンからも起
 
 保存するとき、portal-api が入力の内容で IMAP にログインしてフォルダの一覧を取り、
 ログインできなければ保存しません。画面には、前回のコピー・削除の日時と件数（成功・飛ばした・失敗）と、
-失敗したメールの件名・日付・理由を出します。設定を消すと、暗号文も一緒に消えます。
+失敗したメールの件名・日付・理由を出します。設定を消すと、パスワードのシークレットも一緒に消えます。
 
 取り込み先の Gmail は、**サインインした本人のアカウントだけ**です（選べない）。
 
@@ -185,35 +187,54 @@ IMAP のパスワードは**ジョブが毎月使うので、預かるしかあ�
 Apple アカウントの設定の変更には使えず、利用者が `account.apple.com` でいつでも取り消せます。
 取り消せばポータルからは何もできなくなります（ジョブは失敗を記録し、画面に「パスワードを入れ直してください」と出す）。
 
-### 暗号化（Cloud KMS）
+### 保存先（Secret Manager）
 
 ```
-画面 ──HTTPS──▶ portal-api ── KMS Encrypt（暗号化だけできる） ──▶ Firestore に暗号文
+画面 ──HTTPS──▶ portal-api ── 版の追加（書けるが読めない） ──▶ Secret Manager（利用者ごとのシークレット）
                                                                     │
-     mail-archive-copy・-delete ジョブ ◀── KMS Decrypt（復号だけできる）──┘
+     mail-archive-copy・-delete ジョブ ◀── 版の読み取り（読むだけ）──┘
 ```
 
-* パスワードは Cloud KMS の対称鍵（`mail-archive/imap-password`）で暗号化し、**暗号文だけを Firestore** に置く。
-  パスワードは短い（KMS が直接暗号化できる 64 KiB に収まる）ので、データ鍵を挟む封筒暗号化は要らない
-* 暗号化には**追加認証データ（AAD）にチャンネルとメールアドレス**を入れる。Firestore を書き換えられる人が
-  ほかの人の暗号文を自分の設定へ写しても、復号できない
-* **portal-api のサービスアカウントには暗号化（`roles/cloudkms.cryptoKeyEncrypter`）だけ**を、その鍵に限って付ける。
-  インターネットに面した portal-api は、保存した後のパスワードを復号できない。画面にも返さない
-* **2 つのジョブのサービスアカウントには復号（`roles/cloudkms.cryptoKeyDecrypter`）だけ**を、その鍵に限って付ける
-* 鍵の自動ローテーションはしない（版ごとに課金され、古い版も復号のために残すので、ローテーションのたびに費用が増える）。
-  漏れた疑いがあるときは、新しい版を作り、全員の暗号文を作り直してから古い版を破棄する
+* パスワードは**利用者ごとのシークレット**に置き、Firestore には置かない
+* シークレットの名前は `imap-password--<チャンネル>--<メールアドレスの SHA-256 の先頭 40 桁>`
+  （例 `imap-password--production--3f2a…`）。portal-api もジョブも、チャンネルとメールアドレスから同じ名前を作るので、
+  Firestore にシークレットの名前は置かない（Firestore を書き換えられても、ほかの人のパスワードを指させられない）。
+  メールアドレスをそのまま名前にしないのは、シークレットの名前はプロジェクトを閲覧できる人に見えるため
+* ラベル `portal-channel=<チャンネル>`・`portal-tool=imap-gmail-archive` を付ける（プレビューの片付けで使う。下記）
+* 複製は `asia-northeast1` だけ（ユーザー管理のレプリケーション）
+* **パスワードを変えたら、新しい版を足してから古い版を破棄する**。有効な版をいつも 1 人 1 つに保つ
+  （有効な版ごとに課金され、6 つまでは無料。それを超える分は 1 つ月 0.06 ドル）
+* 設定を消したら、シークレットごと消す
 * 平文はログ・例外の文言・Firestore のどこにも書かない（テストで確かめる）
 
-Secret Manager に利用者ごとのシークレットを作る方法も同じ「書けるが読めない」分け方ができますが、
-portal-api にシークレットを作る権限（プロジェクトの単位。IAM の条件で名前の接頭辞に絞る）が要り、
-利用者の数だけシークレットが増えます。KMS なら権限は鍵 1 本に付けるだけで、暗号文は設定と同じ
-Firestore のドキュメントに置けるので、こちらを採ります（鍵 1 本で月 0.06 ドル程度。KMS の無料枠は Autokey で作った鍵だけが対象で、この使い方には効かない）。
+### 権限（IAM）
+
+| | 権限 | 絞り方 |
+| --- | --- | --- |
+| portal-api | シークレットの作成（`secrets.create`） | プロジェクト単位の権限なので、名前では絞れない見込み（下記） |
+| portal-api | 版の追加・破棄、シークレットの削除（`versions.add`・`versions.destroy`・`secrets.delete`）。**版の読み取り（`versions.access`）は付けない** | カスタムロールにし、IAM の条件 `resource.name.startsWith("projects/<番号>/secrets/imap-password--")` で絞る |
+| コピー・削除のジョブ | 版の読み取り（`roles/secretmanager.secretAccessor`） | 同じ条件で絞る |
+| デプロイ用 SA | シークレットの一覧と削除（プレビューの片付け） | 同じ条件で絞る |
+
+* インターネットに面した portal-api は、**保存した後のパスワードを読めない**。画面にも返さない
+* シークレットの作成は、作るシークレットではなくプロジェクトに対する権限として判定されるため、名前の接頭辞の条件が
+  効かない見込みです。その場合 portal-api は任意の名前のシークレットを作れますが、作れるだけで、ほかのシークレットの
+  中身は読めず（作った人にも読む権限は付かない）、IAM の設定（`setIamPolicy`）も変えられません。既にある名前で作ることも
+  できないので、ほかの人のシークレットを置き換えることもできません。**条件がどう効くかは実装の前に実際に確かめ**、この文書に書きます
+* Secret Manager のデータアクセスログ（`DATA_READ`）を有効にしておくと、**どの利用者のシークレットを、どのサービスアカウントが
+  いつ読んだか**が Cloud Audit Logs に残る（ジョブ以外が読んでいないかを確かめられる）
+
+### PR プレビュー
+
+プレビューの portal-api も設定の保存と接続の確認はできるので、プレビューのチャンネル（`pr-<番号>`）のシークレットができます。
+PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取りこぼしを毎日回収する処理も）で、ラベル
+`portal-channel=pr-<番号>` のシークレットを消します。
 
 ### 残るリスク
 
-* **プロジェクトの管理者**（Firestore を読め、復号の権限を自分に付けられる人）は、パスワードを取り出せる。
-  これは KMS でも Secret Manager でも同じ。鍵の使用は Cloud Audit Logs のデータアクセスログに残せる
-* ジョブのサービスアカウントが乗っ取られると、全利用者のパスワードを復号でき、コピーのジョブのものなら Gmail（下記）にも書ける。
+* **プロジェクトの管理者**（読む権限を自分に付けられる人）は、パスワードを取り出せる。
+  読めばデータアクセスログに残る
+* ジョブのサービスアカウントが乗っ取られると、全利用者のパスワードを読め、コピーのジョブのものなら Gmail（下記）にも書ける。
   鍵ファイルは作らず、ジョブとして動くときだけ使う（Workload Identity・ADC）
 
 ## サービスアカウントと権限
@@ -224,7 +245,7 @@ Firestore のドキュメントに置けるので、こちらを採ります（�
 | | portal-api（サービス） | mail-archive-copy（コピー） | mail-archive-delete（削除） |
 | --- | --- | --- | --- |
 | Firestore | 読み書き（既存） | 読み書き | 読み書き |
-| KMS の鍵 `imap-password` | **暗号化だけ** | **復号だけ** | **復号だけ** |
+| Secret Manager（`imap-password--*`） | **作成・版の追加と破棄・削除（読めない）** | **読むだけ** | **読むだけ** |
 | Domain-wide delegation | Drive・Docs（既存）。**Gmail は足さない** | **`gmail.insert` と `gmail.metadata`** | **`gmail.metadata` だけ** |
 | 自分自身の署名（代理トークン用） | 既存 | 付ける | 付ける |
 | 削除のジョブの起動 | 削除のジョブにだけ `roles/run.invoker`（承認ボタン） | 削除のジョブにだけ `roles/run.invoker` | — |
@@ -254,10 +275,10 @@ Firestore のドキュメントに置けるので、こちらを採ります（�
 | 場所 | 中身 |
 | --- | --- |
 | `backend/app/tools/imap_gmail_archive.py` | 設定の読み書き・接続の確認・削除の承認の API |
-| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と照合キーの突き合わせ、KMS、ジョブの入口 |
+| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と照合キーの突き合わせ、Secret Manager、ジョブの入口 |
 | `frontend/src/imap-gmail-archive/` | 設定の画面と、前回の結果の表示 |
-| `docs/tools/imap-gmail-archive.md`・`docs/setup.md` | リリース時にこの文書から移す（KMS の鍵・2 つのジョブの SA・委任のスコープ・Scheduler の手順） |
+| `docs/tools/imap-gmail-archive.md`・`docs/setup.md` | リリース時にこの文書から移す（Secret Manager の権限・2 つのジョブの SA・委任のスコープ・Scheduler の手順） |
 
-テストでは IMAP サーバーと Gmail・KMS を偽物に差し替え、特に**削除の条件**（Gmail に無い・ゴミ箱にある・照合キーの一部だけが合う・
+テストでは IMAP サーバーと Gmail・Secret Manager を偽物に差し替え、特に**削除の条件**（Gmail に無い・ゴミ箱にある・照合キーの一部だけが合う・
 `UIDVALIDITY` が変わった・`Message-ID` が無い・`UIDPLUS` が無くほかに `\Deleted` がある、のどれでも消さない）を
 1 つずつ確かめます。
