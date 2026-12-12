@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-//
 // 読み取りの設定（remote-inspection-mail/reading-rules.js）。例はすべて架空。
 
 import { describe, expect, it } from 'vitest';

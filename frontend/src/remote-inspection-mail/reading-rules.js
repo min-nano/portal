@@ -11,6 +11,7 @@
 // 型は「文字」「日時」「分」（value-types.js）。CSS セレクタ・正規表現・式は、ここで
 // 確かめて、壊れていれば知らせる（その行だけ飛ばし、残りは使う）。
 
+import { parse as parseSelector } from 'css-what';
 import { ExpressionError, parseExpression } from './expression.js';
 import { TYPES } from './value-types.js';
 
@@ -30,11 +31,14 @@ function splitType(text) {
   return match ? [text.slice(0, match.index).trim(), match[1]] : [text.trim(), null];
 }
 
-function parsePlace(text, fragment) {
+function parsePlace(text) {
   const css = /^css\s*[:：]\s*(.+)$/i.exec(text);
   if (css) {
+    // 書き方は、ページを読む css-select（page-reading.js）が使う読み手で確かめる。css-select そのものは
+    // 大きいので、ページを読むときまで読み込まない（書き方は合っていても使えないもの（知らない
+    // 擬似クラスなど）は、ページを読むときに知らせる）。
     try {
-      fragment.querySelector(css[1]); // 壊れていれば SyntaxError
+      parseSelector(css[1]);
     } catch {
       throw new ExpressionError(`CSS セレクタが読めません: ${css[1]}`);
     }
@@ -52,7 +56,7 @@ function parsePlace(text, fragment) {
 }
 
 // 1 行（続きの行をつないだもの）を読む。
-function parseLine(line, fragment) {
+function parseLine(line) {
   const sep = /[:：=]/.exec(line);
   if (!sep) throw new ExpressionError('「名前：場所」か「名前 = 式」の形ではありません');
   const name = NAME.exec(line.slice(0, sep.index).trim());
@@ -66,22 +70,20 @@ function parseLine(line, fragment) {
     if (item) throw new ExpressionError('計算の行には項目を付けられません（「名前 = 式」）');
     return { ...head, kind: 'calc', ast: parseExpression(body) };
   }
-  return { ...head, kind: 'read', place: parsePlace(body, fragment) };
+  return { ...head, kind: 'read', place: parsePlace(body) };
 }
 
 /**
  * 読み取りの設定の文を読む。
  *
  * @param {string} text
- * @param {Document} [doc] CSS セレクタを確かめる文書（テスト用）
  * @returns {{ rules: { reads: object[], calcs: object[], names: string[] }, errors: string[] }}
  *   names は名前を書いた順（同じ名前は最初の 1 つ）。errors は読めなかった行の説明で、
  *   その行を飛ばして残りを使う。
  */
-export function parseReadingRules(text, doc = document) {
+export function parseReadingRules(text) {
   const rules = emptyRules();
   const errors = [];
-  const fragment = doc.createDocumentFragment();
   // 空白で始まる行は、前の行（計算の式）の続き。
   const lines = [];
   String(text || '')
@@ -97,7 +99,7 @@ export function parseReadingRules(text, doc = document) {
   lines.forEach((line) => {
     let rule;
     try {
-      rule = parseLine(line, fragment);
+      rule = parseLine(line);
     } catch (error) {
       errors.push(`${error.message}: ${line}`);
       return;

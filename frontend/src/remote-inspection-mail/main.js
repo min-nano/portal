@@ -15,7 +15,6 @@ import { apiGet, apiSendJson } from '../api.js';
 import { pickFile } from '../drive-picker.js';
 import { connectTemplatePreview } from '../template-preview.js';
 import { readSavedPage } from './saved-page.js';
-import { readInspectionPage } from './page-reading.js';
 import { emptyRules, parseReadingRules } from './reading-rules.js';
 import { elementSource, truthy } from './expression.js';
 import {
@@ -438,12 +437,18 @@ function clearMeeting() {
 async function readPage(file) {
   showMessage('ページを読んでいます…', '#333');
   try {
-    const { values, warnings } = readInspectionPage(await readSavedPage(file), {
+    // HTML のパーサー（parse5）は大きいので、ページを読むときに初めて読み込む。
+    const html = await readSavedPage(file);
+    const { readInspectionPage } = await import('./page-reading.js');
+    const { values, warnings } = readInspectionPage(html, {
       rules: state.rules,
     });
     if (![...values.values()].some(truthy)) {
       showMessage(
-        '物件の情報が見つかりませんでした。委託元のシステムの、物件と検査の情報が載った画面を保存したファイルか、読み取りの設定が今の画面に合っているかを確かめてください。',
+        [
+          '物件の情報が見つかりませんでした。委託元のシステムの、物件と検査の情報が載った画面を保存したファイルか、読み取りの設定が今の画面に合っているかを確かめてください。',
+          ...warnings,
+        ].join('\n'),
         'red'
       );
       return;

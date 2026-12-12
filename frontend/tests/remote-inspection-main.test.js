@@ -75,6 +75,9 @@ async function open() {
   document.body.innerHTML = readFileSync(resolve('src/remote-inspection-mail/page.html'), 'utf8');
   await import('../src/components/index.js');
   await import('../src/remote-inspection-mail/main.js');
+  // ページを読むときに読み込むもの（main.js の readPage）を先に読み込んでおき、読み取りを
+  // 決まった回数の待ちで終わらせる。
+  await import('../src/remote-inspection-mail/page-reading.js');
   if (mocks.prepare) await mocks.prepare();
 }
 
@@ -95,7 +98,7 @@ async function choosePage(content, name = 'page.webarchive') {
   const file = new File([content], name);
   Object.defineProperty(input, 'files', { value: [file], configurable: true });
   input.dispatchEvent(new Event('change'));
-  // File.arrayBuffer と DOMParser のあいだ待つ。
+  // File.arrayBuffer とページの読み取りのあいだ待つ。
   for (let i = 0; i < 5; i++) await flush();
 }
 
@@ -403,6 +406,14 @@ describe('保存したページを読む', () => {
   it('物件の情報が載った画面でなければ断る', async () => {
     await choosePage('<html><body>別のページ</body></html>');
     expect(message()).toContain('物件の情報が見つかりませんでした');
+  });
+
+  it('何も見つからなくても、使えない CSS セレクタは知らせる', async () => {
+    answers['/reader/text'] = { text: '物件名：css:td:unknown' };
+    await open();
+    await choosePage(FIXTURE);
+    expect(message()).toContain('物件の情報が見つかりませんでした');
+    expect(message()).toContain('「物件名」の CSS セレクタが使えません（td:unknown）。空にしました。');
   });
 
   it('読めないファイルは、保存のしかたを案内する', async () => {

@@ -14,6 +14,16 @@
 // 拾えなかったものは無い（null）、配列なら空のまま返す。画面の入力欄で直せるので、
 // ここでは止めない。
 
+// HTML は、ブラウザの DOMParser ではなく JS のパーサー（parse5。HTML の仕様どおりに木を作るので、
+// ブラウザと同じく <tbody> を補い、<template> の中身は本体に混ぜない）で木にし、CSS セレクタは
+// css-select で当てる。読み取りの結果がブラウザの実装に左右されず、ページを HTML として
+// ブラウザに解釈させることもない（文字と属性を読むだけ）。
+
+import { compile, is, selectAll, selectOne } from 'css-select';
+import { isTag, isText } from 'domhandler';
+import { getAttributeValue, hasAttrib, nextElementSibling } from 'domutils';
+import { parse } from 'parse5';
+import { adapter } from 'parse5-htmlparser2-tree-adapter';
 import { toType } from './value-types.js';
 
 // 半角の空白の並び（&nbsp; を含む）を 1 つにする。全角の空白は名前の区切り
@@ -25,12 +35,17 @@ export function tidy(text) {
     .trim();
 }
 
-// 要素の文字。改行（<br>）は残し、行ごとに空白を整え、空行は 1 つまでにする。
-// HTML として読み直さず、要素の写しの中で <br> を改行の文字に置き換えてから読む。
+// 要素の文字（<br> は改行）。<template> の中身（木では <template> の下の別の文書）と注釈は、
+// ブラウザの textContent と同じく読まない。
+function rawText(node) {
+  if (isText(node)) return node.data;
+  if (!isTag(node) || node.name === 'template') return '';
+  return node.name === 'br' ? '\n' : node.children.map(rawText).join('');
+}
+
+// 要素の文字を、行ごとに空白を整え、空行は 1 つまでにする。
 function textWithBreaks(el) {
-  const copy = el.cloneNode(true);
-  copy.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
-  return copy.textContent
+  return rawText(el)
     .split('\n')
     .map((line) => tidy(line))
     .join('\n')
@@ -47,29 +62,40 @@ function textWithBreaks(el) {
 const CONTROL = 'input:not([type="hidden" i]), select, textarea';
 
 function elementValue(el) {
-  if (el.matches('input[type="checkbox" i], input[type="radio" i]')) {
-    return el.hasAttribute('checked') ? tidy(el.getAttribute('value')) || 'on' : '';
+  if (is(el, 'input[type="checkbox" i], input[type="radio" i]')) {
+    return hasAttrib(el, 'checked') ? tidy(getAttributeValue(el, 'value')) || 'on' : '';
   }
-  if (el.matches('input')) return tidy(el.getAttribute('value'));
-  if (el.matches('textarea')) return textWithBreaks(el);
-  if (el.matches('select')) {
-    const option = el.querySelector('option[selected]');
-    return option ? tidy(option.textContent) : '';
+  if (el.name === 'input') return tidy(getAttributeValue(el, 'value'));
+  if (el.name === 'textarea') return textWithBreaks(el);
+  if (el.name === 'select') {
+    const option = selectOne('option[selected]', el);
+    return option ? tidy(rawText(option)) : '';
   }
-  const control = el.querySelector(CONTROL);
+  const control = selectOne(CONTROL, el);
   return control ? elementValue(control) : textWithBreaks(el);
 }
 
 // 見出しのセルの、同じ行の次のセルの文字。
 function valuesAfterLabels(doc, matches) {
-  return Array.from(doc.querySelectorAll('td, th'))
-    .filter((cell) => matches(tidy(cell.textContent)) && cell.nextElementSibling)
-    .map((cell) => textWithBreaks(cell.nextElementSibling));
+  return selectAll('td, th', doc)
+    .filter((cell) => matches(tidy(rawText(cell))) && nextElementSibling(cell))
+    .map((cell) => textWithBreaks(nextElementSibling(cell)));
 }
 
-// 場所に当たった値の並び（ページ上の順）。
-function valuesAt(doc, place) {
-  if (place.kind === 'css') return Array.from(doc.querySelectorAll(place.selector), elementValue);
+// 読み取りの行の場所に当たった値の並び（ページ上の順）。
+function valuesAt(doc, rule, warnings) {
+  const { place } = rule;
+  if (place.kind === 'css') {
+    let css;
+    try {
+      css = compile(place.selector);
+    } catch {
+      // 書き方は合っていても、css-select が使えない CSS セレクタ（reading-rules.js）。
+      warnings.push(`「${rule.name}」の CSS セレクタが使えません（${place.selector}）。空にしました。`);
+      return [];
+    }
+    return selectAll(css, doc).map(elementValue);
+  }
   if (place.kind === 'label') return valuesAfterLabels(doc, (text) => text === place.label);
   // 見出しの正規表現は、空のセル（アドレスの欄が空、など）を飛ばす。
   return valuesAfterLabels(doc, (text) => place.pattern.test(text)).filter(Boolean);
@@ -79,17 +105,19 @@ function valuesAt(doc, place) {
  * ページの HTML から、読み取りの行の値を拾う。
  *
  * @param {string} html
- * @param {{ rules: object, today?: Date, parser?: DOMParser }} options
+ * @param {{ rules: object, today?: Date }} options
  *   rules は reading-rules.js の parseReadingRules が返すもの
  * @returns {{ values: Map<string, any>, warnings: string[] }}
- *   warnings は、項目を持つ配列で項目ごとの数がそろわなかったときの知らせ
+ *   warnings は、使えない CSS セレクタがあったときと、項目を持つ配列で項目ごとの数が
+ *   そろわなかったときの知らせ
  */
-export function readInspectionPage(html, { rules, today = new Date(), parser = new DOMParser() }) {
-  const doc = parser.parseFromString(html, 'text/html');
+export function readInspectionPage(html, { rules, today = new Date() }) {
+  const doc = parse(html, { treeAdapter: adapter });
   const values = new Map();
   const items = new Map(); // 項目を持つ配列の名前 → Map(項目 → 値の並び)
+  const warnings = [];
   rules.reads.forEach((rule) => {
-    const found = valuesAt(doc, rule.place).map((value) => toType(value, rule.type, today));
+    const found = valuesAt(doc, rule, warnings).map((value) => toType(value, rule.type, today));
     if (rule.item) {
       if (!items.has(rule.name)) items.set(rule.name, new Map());
       items.get(rule.name).set(rule.item, found);
@@ -98,7 +126,6 @@ export function readInspectionPage(html, { rules, today = new Date(), parser = n
     }
   });
 
-  const warnings = [];
   items.forEach((columns, name) => {
     const counts = Array.from(columns.values(), (list) => list.length);
     const length = Math.max(...counts);

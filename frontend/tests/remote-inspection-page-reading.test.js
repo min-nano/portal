@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-//
 // 委託元のシステムの画面から、読み取りの設定の「読み取りの行」の値を拾う
 // （remote-inspection-mail/page-reading.js）。
 //
@@ -92,6 +90,21 @@ describe('読み方の違い', () => {
     });
   });
 
+  it('HTML の仕様どおりに木を作る（ブラウザと同じく <tbody> を補い、<template> の中身は読まない）', () => {
+    const html = `
+      <table class="t"><tr><td>名前</td><td>見本</td></tr></table>
+      <template><table><tr><td>名前</td><td>{{名前}}</td></tr></table><p class="p">{{p}}</p></template>
+      <p class="p">本物</p>
+      <table><tr><td>住所</td><td>X<template>{{住所}}</template><!-- 注釈 --></td></tr></table>
+      <div class="c">A<template>{{c}}</template></div>
+      <select class="s"><option selected>B<template>{{s}}</template></option></select>`;
+    const { values } = read(
+      html,
+      rulesOf('a：css:table.t > tbody > tr > td + td\nb[]：名前\nc[]：css:.p\nd：住所\ne：css:.c\nf：css:.s')
+    );
+    expect(Object.fromEntries(values)).toEqual({ a: '見本', b: ['見本'], c: ['本物'], d: 'X', e: 'A', f: 'B' });
+  });
+
   it('項目ごとの数がそろわなければ、足りない項目を空にして知らせる', () => {
     const html = '<p class="n">A</p><p class="n">B</p><p class="d">2026/1/2</p>';
     const { values, warnings } = read(html, rulesOf('x[].名前：css:.n\nx[].日時：css:.d：日時'));
@@ -100,6 +113,15 @@ describe('読み方の違い', () => {
       { 名前: 'B', 日時: null },
     ]);
     expect(warnings).toEqual(['「x[]」の項目の数がそろっていません（名前 2、日時 1）。足りない項目は空にしました。']);
+  });
+
+  it('書き方は合っていても使えない CSS セレクタは、空にして知らせる', () => {
+    const { values, warnings } = read('<p class="a">1</p>', rulesOf('x：css:p:unknown\ny[]：css:p:unknown\nz：css:.a'));
+    expect(Object.fromEntries(values)).toEqual({ x: null, y: [], z: '1' });
+    expect(warnings).toEqual([
+      '「x」の CSS セレクタが使えません（p:unknown）。空にしました。',
+      '「y」の CSS セレクタが使えません（p:unknown）。空にしました。',
+    ]);
   });
 
   it('同じ名前の読み取りの行が 2 つあれば、後のもの。既定の基準日は今日', () => {
