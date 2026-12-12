@@ -136,10 +136,9 @@ describe('準備', () => {
   });
 
   it('Microsoft の設定があれば、会議を作れる', () => {
-    expect($('msClientId').value).toBe('cid');
-    expect($('msTenant').value).toBe('tid');
+    expect($('msName').textContent).toBe('設定済み');
     expect($('teamsBtn').disabled).toBe(false);
-    // 設定の欄は閉じているので、フェデレーションの値はまだ取らない。
+    // 設定のダイアログは開いていないので、フェデレーションの値はまだ取らない。
     expect(mocks.api).not.toHaveBeenCalledWith('/api/tools/remote-inspection-mail/microsoft/federation');
   });
 
@@ -187,17 +186,15 @@ describe('準備', () => {
     expect(message()).toBe('雛形ファイルが見つかりませんでした。');
   });
 
-  it('Microsoft の設定が無ければ、ボタンは押せず、設定の欄を開いておく', async () => {
+  it('Microsoft の設定が無ければ、ボタンは押せず、設定のしかたを案内する', async () => {
     answers['/microsoft'] = { clientId: '', tenant: '' };
     await open();
     expect($('teamsBtn').disabled).toBe(true);
-    expect($('microsoftBox').open).toBe(true);
-    expect($('teamsStatus').textContent).toContain('Microsoft の設定がまだありません');
-    // 設定の欄を開いたので、フェデレーション資格情報に入れる値を出す。
-    await flush();
-    expect($('fedIssuer').textContent).toBe('https://accounts.google.com');
-    expect($('fedSubject').textContent).toBe('1234567890');
-    expect($('fedAudience').textContent).toBe('api://AzureADTokenExchange');
+    expect($('msName').textContent).toBe('未設定');
+    expect($('msName').className).toBe('unset');
+    expect($('teamsStatus').textContent).toContain('タイトル右の「Microsoft」の「設定」');
+    // ページを開いただけではダイアログを出さない。
+    expect($('microsoftBox').open).toBe(false);
   });
 
   it('Microsoft の設定が読めなければ、理由を出す', async () => {
@@ -766,39 +763,46 @@ describe('Teams 会議', () => {
 });
 
 describe('Microsoft の設定', () => {
-  it('タイトル横に設定の有無を出し、「設定」で欄を開け閉めする', async () => {
-    expect($('msName').textContent).toBe('設定済み');
-    expect($('msName').className).toBe('name');
-    expect($('microsoftBox').open).toBe(false);
+  // jsdom の <dialog> には showModal / close が無い。開閉の印だけを真似る。
+  beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = function showModal() {
+      this.setAttribute('open', '');
+    };
+    HTMLDialogElement.prototype.close = function close() {
+      this.removeAttribute('open');
+    };
+  });
+
+  const federation = () =>
+    mocks.api.mock.calls.filter(([path]) => path.endsWith('/federation')).length;
+
+  it('「設定」でダイアログを開き、保存してある値とフェデレーションの値を出す', async () => {
     $('msBtn').click();
     expect($('microsoftBox').open).toBe(true);
-    $('microsoftBox').dispatchEvent(new Event('toggle'));
-    expect($('msBtn').getAttribute('aria-expanded')).toBe('true');
+    expect($('msClientId').value).toBe('cid');
+    expect($('msTenant').value).toBe('tid');
+    await flush();
+    expect($('fedIssuer').textContent).toBe('https://accounts.google.com');
+    expect($('fedSubject').textContent).toBe('1234567890');
+    expect($('fedAudience').textContent).toBe('api://AzureADTokenExchange');
+  });
+
+  it('× とキャンセルで閉じ、保存しなかった値は次に開いたときに残さない', async () => {
     $('msBtn').click();
-    $('microsoftBox').dispatchEvent(new Event('toggle'));
+    $('msClientId').value = '書きかけ';
+    $('msCloseBtn').click();
     expect($('microsoftBox').open).toBe(false);
-    expect($('msBtn').getAttribute('aria-expanded')).toBe('false');
-  });
-
-  it('未設定・読めないときは、タイトル横にそう出す', async () => {
-    answers['/microsoft'] = { clientId: '', tenant: '' };
-    await open();
-    expect($('msName').textContent).toBe('未設定');
-    expect($('msName').className).toBe('unset');
-    answers['/microsoft'] = new Error('boom');
-    await open();
-    expect($('msName').textContent).toBe('取得できません');
-  });
-
-  it('保存できたら、欄を閉じる', async () => {
-    $('microsoftBox').open = true;
-    $('msSaveBtn').click();
-    await flush();
-    await flush();
+    $('msBtn').click();
+    expect($('msClientId').value).toBe('cid');
+    $('msCancelBtn').click();
     expect($('microsoftBox').open).toBe(false);
+    // フェデレーションの値は、一度取れたら取り直さない。
+    await flush();
+    expect(federation()).toBe(1);
   });
 
-  it('保存して、設定を読み直す', async () => {
+  it('保存したら閉じて、設定を読み直す', async () => {
+    $('msBtn').click();
     $('msClientId').value = ' new-id ';
     $('msTenant').value = 'example.com';
     $('msSaveBtn').click();
@@ -808,44 +812,42 @@ describe('Microsoft の設定', () => {
       clientId: 'new-id',
       tenant: 'example.com',
     });
+    expect($('microsoftBox').open).toBe(false);
     expect(message()).toBe('Microsoft の設定を保存しました。');
     expect(mocks.api.mock.calls.filter(([path]) => path.endsWith('/microsoft'))).toHaveLength(2);
   });
 
-  it('設定の欄を開くと、フェデレーションの値を一度だけ取る', async () => {
-    const federation = () => mocks.api.mock.calls.filter(([path]) => path.endsWith('/federation')).length;
-    $('microsoftBox').open = true;
-    $('microsoftBox').dispatchEvent(new Event('toggle'));
-    await flush();
-    expect($('fedSubject').textContent).toBe('1234567890');
-    $('microsoftBox').dispatchEvent(new Event('toggle'));
-    await flush();
-    expect(federation()).toBe(1);
-    // 閉じたときは何もしない。
-    $('microsoftBox').open = false;
-    $('microsoftBox').dispatchEvent(new Event('toggle'));
-    expect(federation()).toBe(1);
+  it('読めないときは、タイトル右にそう出す', async () => {
+    answers['/microsoft'] = new Error('boom');
+    await open();
+    expect($('msName').textContent).toBe('取得できません');
   });
 
   it('フェデレーションの値が読めなければ理由を出し、次に開いたときに取り直す', async () => {
     answers['/microsoft/federation'] = new Error('no metadata');
-    $('microsoftBox').open = true;
-    $('microsoftBox').dispatchEvent(new Event('toggle'));
+    $('msBtn').click();
     await flush();
     expect($('fedSubject').textContent).toBe('（読めませんでした: no metadata）');
+    $('msCloseBtn').click();
     answers['/microsoft/federation'] = defaultAnswers()['/microsoft/federation'];
-    $('microsoftBox').dispatchEvent(new Event('toggle'));
+    $('msBtn').click();
     await flush();
     expect($('fedSubject').textContent).toBe('1234567890');
   });
 
-  it('断られたら理由を出す', async () => {
+  it('断られたら、ダイアログの中に理由を出し、開いたままにする', async () => {
     mocks.send = vi.fn(async () => {
       throw new Error('形が違います');
     });
+    $('msBtn').click();
     $('msSaveBtn').click();
     await flush();
-    expect(message()).toBe('形が違います');
+    expect($('msError').textContent).toBe('形が違います');
+    expect($('microsoftBox').open).toBe(true);
+    // 開き直したら、前の理由は消す。
+    $('msCloseBtn').click();
+    $('msBtn').click();
+    expect($('msError').textContent).toBe('');
   });
 });
 

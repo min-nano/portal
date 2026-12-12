@@ -22,11 +22,11 @@
         設定
       </button>
     </div>
-    <!-- Teams 会議を作るアプリ（Entra ID）。押すと、タイトルの下に設定の欄を開く。 -->
+    <!-- Teams 会議を作るアプリ（Entra ID）。押すと、設定のダイアログを開く。 -->
     <div class="template-chip">
       <span class="label">Microsoft:</span>
       <span id="msName" class="unset">確認中...</span>
-      <button type="button" id="msBtn" aria-expanded="false" aria-controls="microsoftBox"
+      <button type="button" id="msBtn" aria-haspopup="dialog"
               title="Teams 会議を作るアプリ（Entra ID）の設定を開きます。">
         設定
       </button>
@@ -34,13 +34,15 @@
   </div>
 </div>
 
-<!-- Microsoft の設定（全員共通）。タイトル横の「Microsoft」の「設定」で開け閉めする
-     （details の見出しの行は隠し、閉じているときは欄ごと出さない）。 -->
-<details id="microsoftBox" class="microsoft-settings card">
-  <summary>Microsoft の設定（全員共通）</summary>
-  <h3>Microsoft の設定（全員共通）</h3>
-  <p class="hint">Entra ID の「アプリの登録」の値です。ポータルのサーバーがこのアプリとして、あなたの予定表に会議を作ります。登録のしかたはツールの説明書をご覧ください。</p>
-  <div class="field-grid">
+<!-- Microsoft の設定（全員共通）。タイトル右の「Microsoft」の「設定」で開くダイアログ
+     （Drive のファイル選択と同じ形。main.js）。 -->
+<dialog id="microsoftBox" class="app-dialog microsoft-settings" aria-labelledby="msTitle">
+  <div class="drive-picker-head">
+    <h3 id="msTitle">Microsoft の設定（全員共通）</h3>
+    <button type="button" class="secondary drive-picker-close" id="msCloseBtn" aria-label="閉じる">×</button>
+  </div>
+  <div class="microsoft-settings-body">
+    <p class="hint">Entra ID の「アプリの登録」の値です。ポータルのサーバーがこのアプリとして、あなたの予定表に会議を作ります。登録のしかたはツールの説明書をご覧ください。</p>
     <div class="field">
       <label for="msClientId">アプリケーション（クライアント）ID</label>
       <div class="field-row"><input type="text" id="msClientId" autocomplete="off" spellcheck="false"></div>
@@ -49,15 +51,19 @@
       <label for="msTenant">ディレクトリ（テナント）ID</label>
       <div class="field-row"><input type="text" id="msTenant" autocomplete="off" spellcheck="false"></div>
     </div>
+    <p class="hint">フェデレーション資格情報（アプリの登録 → 証明書とシークレット → フェデレーション資格情報 →「その他の発行者」）に入れる値:</p>
+    <ul class="hint federation">
+      <li>発行者: <code id="fedIssuer"></code></li>
+      <li>サブジェクト識別子: <code id="fedSubject"></code></li>
+      <li>対象ユーザー: <code id="fedAudience"></code></li>
+    </ul>
+    <p class="dialog-error" id="msError" role="alert"></p>
   </div>
-  <p class="hint">フェデレーション資格情報（アプリの登録 → 証明書とシークレット → フェデレーション資格情報 →「その他の発行者」）に入れる値:</p>
-  <ul class="hint federation">
-    <li>発行者: <code id="fedIssuer"></code></li>
-    <li>サブジェクト識別子: <code id="fedSubject"></code></li>
-    <li>対象ユーザー: <code id="fedAudience"></code></li>
-  </ul>
-  <button type="button" class="secondary" id="msSaveBtn">保存</button>
-</details>
+  <div class="dialog-actions">
+    <button type="button" id="msSaveBtn">保存</button>
+    <button type="button" class="secondary" id="msCancelBtn">キャンセル</button>
+  </div>
+</dialog>
 
 <form id="mailForm" onsubmit="return false;">
   <!-- 1. 委託元のシステムの画面を読む。ファイルはこの端末の中で読むだけ。 -->

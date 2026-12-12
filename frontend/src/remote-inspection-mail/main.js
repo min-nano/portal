@@ -569,13 +569,11 @@ async function loadMicrosoft() {
   button.disabled = true;
   try {
     const settings = await apiGet(`${TOOL_API}/microsoft`);
-    $('msClientId').value = settings.clientId;
-    $('msTenant').value = settings.tenant;
+    savedMicrosoft = { clientId: settings.clientId, tenant: settings.tenant };
     if (!settings.clientId) {
       showMicrosoftName('未設定', false);
       $('teamsStatus').textContent =
         'Microsoft の設定がまだありません（タイトル右の「Microsoft」の「設定」）。会議のリンクなどは、直接貼り付けても構いません。';
-      $('microsoftBox').open = true;
       return;
     }
     showMicrosoftName('設定済み', true);
@@ -586,14 +584,20 @@ async function loadMicrosoft() {
   }
 }
 
-// 設定の欄の開け閉め。ボタンの aria-expanded を合わせ、開いたらフェデレーションの値を取る。
-function toggleMicrosoft() {
-  $('microsoftBox').open = !$('microsoftBox').open;
+// 設定のダイアログ（Drive のファイル選択と同じ形）。閉じるのは ×・キャンセル・Esc・保存できたとき。
+// 閉じずにやめたときは、保存してある値に戻す（次に開いたとき、保存していない値が残らないように）。
+let savedMicrosoft = { clientId: '', tenant: '' };
+
+function openMicrosoft() {
+  $('msClientId').value = savedMicrosoft.clientId;
+  $('msTenant').value = savedMicrosoft.tenant;
+  $('msError').textContent = '';
+  $('microsoftBox').showModal();
+  loadFederation();
 }
 
-function onMicrosoftToggle() {
-  $('msBtn').setAttribute('aria-expanded', String($('microsoftBox').open));
-  loadFederation();
+function closeMicrosoft() {
+  $('microsoftBox').close();
 }
 
 // フェデレーション資格情報に入れる値は、設定を開いたときに一度だけ取る
@@ -601,7 +605,7 @@ function onMicrosoftToggle() {
 let federationLoaded = false;
 
 async function loadFederation() {
-  if (!$('microsoftBox').open || federationLoaded) return;
+  if (federationLoaded) return;
   federationLoaded = true;
   try {
     const values = await apiGet(`${TOOL_API}/microsoft/federation`);
@@ -620,12 +624,13 @@ async function saveMicrosoft() {
       clientId: $('msClientId').value.trim(),
       tenant: $('msTenant').value.trim(),
     });
+    closeMicrosoft();
     showMessage('Microsoft の設定を保存しました。', 'green');
     $('teamsStatus').textContent = '';
-    $('microsoftBox').open = false; // まだ足りなければ、loadMicrosoft が開き直す
     await loadMicrosoft();
   } catch (error) {
-    showMessage(error.message, 'red');
+    // ダイアログの下のページには見えないので、ダイアログの中に出す。
+    $('msError').textContent = error.message;
   }
 }
 
@@ -763,8 +768,9 @@ async function prepare() {
   $('mailForm').addEventListener('change', onEdit);
   $('teamsBtn').addEventListener('click', createMeeting);
   $('msSaveBtn').addEventListener('click', saveMicrosoft);
-  $('msBtn').addEventListener('click', toggleMicrosoft);
-  $('microsoftBox').addEventListener('toggle', onMicrosoftToggle);
+  $('msBtn').addEventListener('click', openMicrosoft);
+  $('msCloseBtn').addEventListener('click', closeMicrosoft);
+  $('msCancelBtn').addEventListener('click', closeMicrosoft);
   $('copyBtn').addEventListener('click', copyBody);
   // 画面の幅が変わると件名の折り返しも変わるので、高さを合わせ直す。
   window.addEventListener('resize', () => showSubject($('subject').value));
@@ -776,7 +782,6 @@ async function prepare() {
   notices.push(...settingsProblems());
   rebuild();
   if (notices.length) warn(notices.join('\n'));
-  loadFederation();
 }
 
 startPage({ prepare, usesApi: true, preparing: 'ツールの準備をしています…' });

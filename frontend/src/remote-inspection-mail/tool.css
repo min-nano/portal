@@ -64,23 +64,58 @@
   overflow-wrap: anywhere;
 }
 
-/* 委託元の画面の連絡欄。日時や担当者を見比べられるように、改行を残す。 */
-/* Microsoft の設定は、タイトル横のボタンで開け閉めする。見出しの行は隠し、閉じているときは
-   欄（カード）ごと出さない。 */
-.microsoft-settings:not([open]),
-.microsoft-settings > summary {
+/* Microsoft の設定のダイアログ。見出し（× 付き）・中身・ボタンの縦並びで、Drive のファイル
+   選択（styles/components.css の .drive-picker）と同じ形にする。中身だけがスクロールする。
+   スマホでは画面いっぱいに広げ、広い画面では中身に合わせた高さにする。 */
+.app-dialog.microsoft-settings {
   display: none;
+  flex-direction: column;
+  gap: var(--s-3);
+  width: min(40rem, calc(100vw - 2rem));
+  max-height: min(40rem, calc(100dvh - 2rem));
+  padding: var(--s-4);
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
-/* details は flex にできないブラウザ（古い Safari）があるので、間隔は余白で付ける。 */
-.microsoft-settings > * {
-  margin: var(--s-3) 0 0;
+.app-dialog.microsoft-settings[open] {
+  display: flex;
 }
 
-.microsoft-settings > h3 {
-  margin-top: 0;
+@media (max-width: 640px) {
+  .app-dialog.microsoft-settings {
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+    /* ノッチやホームバーの下にボタンが潜らないようにする。 */
+    padding-top: max(var(--s-3), env(safe-area-inset-top));
+    padding-bottom: max(var(--s-3), env(safe-area-inset-bottom));
+  }
 }
 
+.microsoft-settings-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.microsoft-settings-body > *,
+.microsoft-settings .dialog-actions {
+  margin: 0;
+}
+
+/* .app-dialog label の上の余白は、欄を間隔で並べるので要らない。 */
+.app-dialog.microsoft-settings label {
+  margin: 0 0 var(--s-1);
+}
+
+/* 予定に書く件名と本文の見本。改行を残して見せる。 */
 .memo summary {
   cursor: pointer;
   font-size: var(--fs-sm);

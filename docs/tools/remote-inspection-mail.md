@@ -194,7 +194,7 @@ Microsoft 365 の管理者が行います。
    確かめ方: `Test-ServicePrincipalAuthorization -Identity <クライアント ID> -Resource <担当者のアドレス>` で、グループの人は `InScope` が `True`、ほかの人は `False` になること。設定が効くまで、30 分〜2 時間ほどかかることがあります
 
    `Enable-OrganizationCustomization` を実行した直後は、グローバル管理者でも `New-ManagementRoleAssignment` が「delegating role assignment が要る」という権限エラーで通らないことがあります（`Get-ManagementRoleAssignment -Role "Application Calendars.ReadWrite" -Delegating $true -GetEffectiveUsers` に自分が出ていても）。反映を待つしかなく、翌日には通りました。スコープ名を変えたり、自分を Organization Management に直接入れたりしても変わりません
-6. 概要の「アプリケーション（クライアント）ID」と「ディレクトリ（テナント）ID」を、ツールの画面のタイトル右の「Microsoft」の「設定」で開く欄（全員共通）に入れて保存する（アプリとしてトークンを得るので、テナントは必須）
+6. 概要の「アプリケーション（クライアント）ID」と「ディレクトリ（テナント）ID」を、ツールの画面のタイトル右の「Microsoft」の「設定」で開くダイアログ（全員共通）に入れて保存する（アプリとしてトークンを得るので、テナントは必須）
 
 クライアント ID とテナントは秘密ではありません。共有設定（Firestore）の、このツールの設定に入ります（`microsoft_client_id`・`microsoft_tenant`）。雛形の設定と同じ文書に入るので、2 人がまったく同時に保存すると片方が戻ることがあります（滅多に変えない設定なので、保存した後に画面で確かめてください）。
 
