@@ -28,7 +28,7 @@ portal-api（Cloud Run サービス）
 Secret Manager  imap-password--<チャンネル>--<メールアドレスのハッシュ>（パスワード）
 Firestore       mail_archive/<email>（設定・前回の結果）。パスワードと、取り込んだメールの一覧は持たない
 
-Cloud Scheduler（毎日 1 回）
+Cloud Scheduler（週 1 回）
   ▼
 mail-archive-copy（Cloud Run ジョブ）
   │ 予定日の来た利用者について、1 か月より古く Gmail に無いメールを insert
@@ -64,7 +64,7 @@ mail-archive-delete（Cloud Run ジョブ。画面の承認ボタンからも起
 
 ## コピー（月 1 回）
 
-ジョブは毎日動き、前回のコピーから 1 か月たった利用者だけを処理します（初回は設定の保存の翌日）。
+ジョブは週に 1 回動き、前回のコピーから 4 週間以上たった利用者だけを処理します（初回は設定を保存した後の最初の回）。
 
 1. 設定したフォルダごとに読み取り専用（`EXAMINE`）で開き、`UID SEARCH BEFORE <今日 − 30 日>` で古いメールの UID を取る
 2. それらの照合キー（下記）のヘッダーと大きさを `UID FETCH (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM SUBJECT)] RFC822.SIZE FLAGS)` で取る
@@ -80,7 +80,7 @@ mail-archive-delete（Cloud Run ジョブ。画面の承認ボタンからも起
 （SMTP で送り直すのと違い、ヘッダーも書き換わらない）。
 
 失敗したメールは、前回の結果として Firestore に件名・日付・理由だけを残し（最大 100 件）、次回また試します。
-1 回のジョブで処理する量に上限を設け、残りは次の日のジョブが続きを行います（初回は年単位のメールがあるため。
+1 回のジョブで処理する量に上限を設け、残りは翌週のジョブが続きを行います（前回が途中で終わった利用者は、4 週間を待たずに続ける）（初回は年単位のメールがあるため。
 Gmail API の利用者ごとの上限は insert で毎秒 10 通程度）。
 
 ### 「まだ Gmail に無いもの」の判定
@@ -267,7 +267,7 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
   （IMAP は Python 標準の `imaplib`、Gmail は既存の代理アクセスの仕組み `google_drive.py` を Gmail のスコープでも使えるように寄せる）
 * `deploy.yml` が本番のデプロイのたびに `gcloud run jobs deploy` で 2 つのジョブに同じイメージを載せる
   （タスクの時間の上限は長めにとり、1 回の量の上限で区切る）
-* Cloud Scheduler（毎日 1 回、深夜）からはコピーのジョブだけを起動する（削除のジョブは、コピーのジョブか承認ボタンが起動する）。Scheduler の設定は初回だけ手で行う
+* Cloud Scheduler（週 1 回、深夜）からはコピーのジョブだけを起動する（削除のジョブは、コピーのジョブか承認ボタンが起動する）。Scheduler の設定は初回だけ手で行う
 * PR プレビューにはジョブを作らない（プレビューでは設定の保存と接続の確認までを試せる）
 
 ## 作るもの
