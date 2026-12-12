@@ -10,9 +10,9 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@clerk/clerk-js": "^6.46.1",
-    "@clerk/localizations": "^4.26.1",
-    "@clerk/ui": "^1.44.1",
+    "@clerk/clerk-js": "^6.50.1",
+    "@clerk/localizations": "^4.29.2",
+    "@clerk/ui": "^1.47.2",
     "@tesseract.js-data/eng": "^1.0.0",
     "css-select": "^7.0.0",
     "css-what": "^8.1.0",
