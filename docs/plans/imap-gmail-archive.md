@@ -28,14 +28,19 @@ Firestore  mail_archive/<email>（設定・暗号文・前回の結果）。取�
 
 Cloud Scheduler（毎日 1 回）
   ▼
-mail-archive（Cloud Run ジョブ。portal-api と同じイメージ・別のサービスアカウント）
-  │ コピー: 予定日の来た利用者について、1 か月より古く Gmail に無いメールを insert
-  │ 削除  : 削除を承認されたものについて、Gmail にあると確かめたメールだけを IMAP から消す
+mail-archive-copy（Cloud Run ジョブ）
+  │ 予定日の来た利用者について、1 か月より古く Gmail に無いメールを insert
+  │ 終わったら、削除を「コピーの直後に自動」にした利用者を承認済みにして、削除のジョブを起動する
   ▼
-IMAP サーバー  ／  Gmail（本人になりかわって、domain-wide delegation）
+mail-archive-delete（Cloud Run ジョブ。Scheduler からも毎日 1 回）
+  │ 承認されたものについて、Gmail にあると確かめたメールだけを IMAP のゴミ箱へ移す
+
+2 つのジョブとも portal-api と同じイメージで、それぞれ別のサービスアカウントで動く
+相手は IMAP サーバー ／ Gmail（本人になりかわって、domain-wide delegation）
 ```
 
-**コピーと削除は別の段階**です。1 回の処理で移すと、途中の失敗でメールを失いうるためです。
+**コピーと削除は別のジョブ**です。1 回の処理で移すと、途中の失敗でメールを失いうるためです。
+別のジョブにすることで、権限も分けられます（削除のジョブは Gmail にメールを足せない）。
 コピーは IMAP 側に手を付けず（既読の印も変えない）、削除はコピーの結果を利用者が確かめてから行います。
 
 ## 利用者ごとの設定（画面）
@@ -137,8 +142,8 @@ Gmail の全メールは読みません。**IMAP の候補のうち、いちば�
 承認は「前回のコピーで対象にした日付（今日 − 30 日）より前のメール」に対して行い、Firestore には
 承認した日付の境目だけを残します。承認の後にコピーしたものは含みません。
 
-「コピーの直後に自動」では、同じジョブの中で、コピーが終わったら続けて削除を行います（境目はそのコピーの
-対象にした日付）。コピーの結果（insert が成功したかどうか）は当てにせず、**削除の段階で Gmail を読み直して**
+「コピーの直後に自動」では、コピーのジョブが終わるときにその利用者を承認済みにし（境目はそのコピーの
+対象にした日付）、削除のジョブを起動します。手動の承認は、毎日 1 回の削除のジョブが処理します。コピーの結果（insert が成功したかどうか）は当てにせず、**削除の段階で Gmail を読み直して**
 確かめるのは手動のときと同じです。コピーで失敗したメールは Gmail に無いので、消されません。
 
 削除のたびに、コピーと同じく Gmail のメールを（同じく日付で範囲を絞って）読んで照合キーとラベルを集め、
@@ -180,7 +185,7 @@ Apple アカウントの設定の変更には使えず、利用者が `account.a
 ```
 画面 ──HTTPS──▶ portal-api ── KMS Encrypt（暗号化だけできる） ──▶ Firestore に暗号文
                                                                     │
-                    mail-archive ジョブ ◀── KMS Decrypt（復号だけできる）──┘
+     mail-archive-copy・-delete ジョブ ◀── KMS Decrypt（復号だけできる）──┘
 ```
 
 * パスワードは Cloud KMS の対称鍵（`mail-archive/imap-password`）で暗号化し、**暗号文だけを Firestore** に置く。
@@ -189,7 +194,7 @@ Apple アカウントの設定の変更には使えず、利用者が `account.a
   ほかの人の暗号文を自分の設定へ写しても、復号できない
 * **portal-api のサービスアカウントには暗号化（`roles/cloudkms.cryptoKeyEncrypter`）だけ**を、その鍵に限って付ける。
   インターネットに面した portal-api は、保存した後のパスワードを復号できない。画面にも返さない
-* **ジョブのサービスアカウントには復号（`roles/cloudkms.cryptoKeyDecrypter`）だけ**を、その鍵に限って付ける
+* **2 つのジョブのサービスアカウントには復号（`roles/cloudkms.cryptoKeyDecrypter`）だけ**を、その鍵に限って付ける
 * 鍵は自動ローテーション（例 90 日）。古い版で暗号化したものも復号できる
 * 平文はログ・例外の文言・Firestore のどこにも書かない（テストで確かめる）
 
@@ -202,36 +207,40 @@ Firestore のドキュメントに置けるので、こちらを採ります（�
 
 * **プロジェクトの管理者**（Firestore を読め、復号の権限を自分に付けられる人）は、パスワードを取り出せる。
   これは KMS でも Secret Manager でも同じ。鍵の使用は Cloud Audit Logs のデータアクセスログに残せる
-* ジョブのサービスアカウントが乗っ取られると、全利用者のパスワードを復号でき、Gmail（下記）にも書ける。
+* ジョブのサービスアカウントが乗っ取られると、全利用者のパスワードを復号でき、コピーのジョブのものなら Gmail（下記）にも書ける。
   鍵ファイルは作らず、ジョブとして動くときだけ使う（Workload Identity・ADC）
 
 ## サービスアカウントと権限
 
-ジョブは **portal-api と別のサービスアカウント**（`mail-archive`）で動かします。
+2 つのジョブは、**portal-api とも互いとも別のサービスアカウント**で動かします。domain-wide delegation の
+スコープはサービスアカウント（のクライアント ID）ごとに登録するので、ジョブごとに要るものだけにできます。
 
-| | portal-api（サービス） | mail-archive（ジョブ） |
-| --- | --- | --- |
-| Firestore | 読み書き（既存） | 読み書き |
-| KMS の鍵 `imap-password` | **暗号化だけ** | **復号だけ** |
-| Domain-wide delegation | Drive・Docs（既存）。**Gmail は足さない** | **`gmail.insert` と `gmail.metadata` だけ**。Drive は無し |
-| 自分自身の署名（代理トークン用） | 既存 | 付ける |
+| | portal-api（サービス） | mail-archive-copy（コピー） | mail-archive-delete（削除） |
+| --- | --- | --- | --- |
+| Firestore | 読み書き（既存） | 読み書き | 読み書き |
+| KMS の鍵 `imap-password` | **暗号化だけ** | **復号だけ** | **復号だけ** |
+| Domain-wide delegation | Drive・Docs（既存）。**Gmail は足さない** | **`gmail.insert` と `gmail.metadata`** | **`gmail.metadata` だけ** |
+| 自分自身の署名（代理トークン用） | 既存 | 付ける | 付ける |
+| 削除のジョブの起動 | 無し | 削除のジョブにだけ `roles/run.invoker` | — |
 
 * Gmail のスコープは、ジョブのサービスアカウントのクライアント ID にだけ登録します（管理コンソールの
-  ドメイン全体の委任）。portal-api のクライアント ID には足さないので、インターネットに面した側は
+  ドメイン全体の委任）。削除のジョブは Gmail を読むだけなので `gmail.insert` を持たず、コピーのジョブは
+  IMAP を `EXAMINE`（読み取り専用）でしか開かない。portal-api のクライアント ID には足さないので、インターネットに面した側は
   Gmail に触れません
 * **domain-wide delegation はドメインの全員に効きます**（設定をした人だけに絞れない）。ジョブは設定のある
-  利用者だけを処理しますが、権限としては全社員の Gmail にメールを足し、件名などのヘッダーを読めます
-  （本文は読めない）。メールを消すことや送ることはできません
-* portal-api のサービスアカウントが、ジョブのサービスアカウントになりすませない（`serviceAccountUser`
+  利用者だけを処理しますが、権限としては、コピーのジョブは全社員の Gmail にメールを足し、2 つとも件名などの
+  ヘッダーを読めます（本文は読めない）。メールを消すことや送ることはできません
+* portal-api のサービスアカウントが、ジョブのサービスアカウントになりすませず、2 つのジョブも互いになりすませない（`serviceAccountUser`
   や `serviceAccountTokenCreator` を付けない）ことを、セットアップの手順で確かめます
 
 ## デプロイ
 
-* ジョブのコードは `backend/` に置き、portal-api と同じイメージを `python -m app.mail_archive.job` で動かす
+* ジョブのコードは `backend/` に置き、portal-api と同じイメージを `python -m app.mail_archive.copy` と
+  `python -m app.mail_archive.delete` で動かす
   （IMAP は Python 標準の `imaplib`、Gmail は既存の代理アクセスの仕組み `google_drive.py` を Gmail のスコープでも使えるように寄せる）
-* `deploy.yml` が本番のデプロイのたびに `gcloud run jobs deploy mail-archive` で同じイメージを載せる
+* `deploy.yml` が本番のデプロイのたびに `gcloud run jobs deploy` で 2 つのジョブに同じイメージを載せる
   （タスクの時間の上限は長めにとり、1 回の量の上限で区切る）
-* Cloud Scheduler（毎日 1 回、深夜）からジョブを起動する。Scheduler の設定は初回だけ手で行う
+* Cloud Scheduler（毎日 1 回、深夜）から 2 つのジョブを起動する（コピーが先、削除はその数時間後）。Scheduler の設定は初回だけ手で行う
 * PR プレビューにはジョブを作らない（プレビューでは設定の保存と接続の確認までを試せる）
 
 ## 作るもの
@@ -241,7 +250,7 @@ Firestore のドキュメントに置けるので、こちらを採ります（�
 | `backend/app/tools/imap_gmail_archive.py` | 設定の読み書き・接続の確認・削除の承認の API |
 | `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と照合キーの突き合わせ、KMS、ジョブの入口 |
 | `frontend/src/imap-gmail-archive/` | 設定の画面と、前回の結果の表示 |
-| `docs/tools/imap-gmail-archive.md`・`docs/setup.md` | リリース時にこの文書から移す（KMS の鍵・ジョブの SA・委任のスコープ・Scheduler の手順） |
+| `docs/tools/imap-gmail-archive.md`・`docs/setup.md` | リリース時にこの文書から移す（KMS の鍵・2 つのジョブの SA・委任のスコープ・Scheduler の手順） |
 
 テストでは IMAP サーバーと Gmail・KMS を偽物に差し替え、特に**削除の条件**（Gmail に無い・ゴミ箱にある・照合キーの一部だけが合う・
 `UIDVALIDITY` が変わった・`Message-ID` が無い・`UIDPLUS` が無くほかに `\Deleted` がある、のどれでも消さない）を
