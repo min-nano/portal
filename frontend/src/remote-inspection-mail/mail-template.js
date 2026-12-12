@@ -18,6 +18,7 @@
 //     （予定の〜）の 2 組。最初の区切りの行より前は読まない（メモに使える）
 //   - 書かれていない件名・本文は空（決まった文は入れない。画面が知らせる）
 //   - {{名前}} を差し込む値に置き換える（名前は PLACEHOLDERS）
+//   - 日付・時刻の名前は {{検査日時：M/D(曜) H:mm〜}} のように形を指定できる（DATE_FORMATS）
 //
 // 文面そのものは公開リポジトリに置かないので、ここには書かない。
 
@@ -52,6 +53,58 @@ const MARKERS = [
   ['eventBody', /^\s*予定の本文\s*[:：]\s*(.*)$/, '予定の本文'],
 ];
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
+
+// 形を指定できる名前と、使う時刻（fields のどれか。検査日は時刻を持たない）。
+const DATE_FORMATS = Object.freeze({
+  検査日時: 'startTime',
+  検査日: null,
+  開始時刻: 'startTime',
+  終了時刻: 'endTime',
+});
+// 形の中の記号。ほかの文字はそのまま出す。
+const DATE_TOKEN = /YYYY|MM|M|DD|D|HH|H|mm|曜/g;
+
+/** {{ }} の中身を、名前と形（「：」の後ろ。無ければ null）に分ける。 */
+function parsePlaceholder(inner) {
+  const match = /^([^:：]+?)\s*[:：]\s*(.*)$/.exec(inner);
+  return match ? { name: match[1], format: match[2] } : { name: inner, format: null };
+}
+
+/** 差し込める名前か（形は、日付・時刻の名前だけに書ける）。 */
+function knownPlaceholder({ name, format }) {
+  if (!Object.hasOwn(PLACEHOLDERS, name)) return false;
+  return format === null || Object.hasOwn(DATE_FORMATS, name);
+}
+
+/**
+ * 日付と時刻を形に当てはめる。形が使う日付や時刻が無ければ空
+ * （「12/29(火) :〜」のような欠けたものを出さない）。
+ *
+ * @param {string} format 'M/D(曜) H:mm〜' など
+ * @param {string} date '2026-12-29'
+ * @param {string} time '12:00'（終了時刻は '24:30' のように 24 時を超えることがある）
+ */
+export function formatDateTime(format, date, time) {
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
+  const t = /^(\d{2}):(\d{2})$/.exec(time || '');
+  const tokens = String(format).match(DATE_TOKEN) || [];
+  const needsDate = tokens.some((token) => !['HH', 'H', 'mm'].includes(token));
+  const needsTime = tokens.some((token) => ['HH', 'H', 'mm'].includes(token));
+  if ((needsDate && !d) || (needsTime && !t)) return '';
+  const [y, m, day] = d ? d.slice(1).map(Number) : [];
+  const values = {
+    YYYY: () => String(y),
+    MM: () => String(m).padStart(2, '0'),
+    M: () => String(m),
+    DD: () => String(day).padStart(2, '0'),
+    D: () => String(day),
+    HH: () => t[1],
+    H: () => String(Number(t[1])),
+    mm: () => t[2],
+    曜: () => WEEKDAYS[new Date(y, m - 1, day).getDay()],
+  };
+  return String(format).replace(DATE_TOKEN, (token) => values[token]());
+}
 
 function marker(line) {
   for (const [kind, pattern] of MARKERS) {
@@ -111,15 +164,24 @@ export function missingMarkers(text) {
 export function unknownPlaceholders(text) {
   const names = new Set();
   for (const match of String(text || '').matchAll(PLACEHOLDER)) {
-    if (!Object.hasOwn(PLACEHOLDERS, match[1])) names.add(match[1]);
+    if (!knownPlaceholder(parsePlaceholder(match[1]))) names.add(match[1]);
   }
   return [...names];
 }
 
-/** {{名前}} を値に置き換える。知らない名前は、気付けるようにそのまま残す。 */
+/**
+ * {{名前}} を値に置き換える。知らない名前は、気付けるようにそのまま残す。
+ * {{検査日時：M/D(曜) H:mm}} のように形のあるものは、fields.date と時刻から作る。
+ */
 export function fillPlaceholders(text, fields) {
-  return String(text || '').replace(PLACEHOLDER, (whole, name) => {
-    if (!Object.hasOwn(PLACEHOLDERS, name)) return whole;
+  return String(text || '').replace(PLACEHOLDER, (whole, inner) => {
+    const placeholder = parsePlaceholder(inner);
+    if (!knownPlaceholder(placeholder)) return whole;
+    const { name, format } = placeholder;
+    if (format !== null) {
+      const timeKey = DATE_FORMATS[name];
+      return formatDateTime(format, fields.date, timeKey ? fields[timeKey] : '');
+    }
     const value = fields[PLACEHOLDERS[name]];
     return value === undefined || value === null ? '' : String(value);
   });
@@ -172,6 +234,7 @@ export function buildFields(form) {
     propertyId: form.propertyId || '',
     address: form.address || '',
     inspectionName: form.inspectionName || '',
+    date: form.date || '',
     dateTimeText: [dateText, startTime].filter(Boolean).join(' '),
     dateText,
     startTime,

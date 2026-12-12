@@ -12,6 +12,7 @@ import {
   composeMail,
   fillPlaceholders,
   formatDate,
+  formatDateTime,
   formatMeetingId,
   inspectionKind,
   mailtoUrl,
@@ -130,6 +131,30 @@ describe('差し込み', () => {
     expect(fillPlaceholders(undefined, {})).toBe('');
   });
 
+  it('日付・時刻の名前は「：」の後ろに形を書ける', () => {
+    const fields = buildFields({ date: '2026-12-29', time: '09:05', durationMinutes: 60 });
+    expect(fillPlaceholders('{{検査日時：M/D(曜) H:mm〜}}', fields)).toBe('12/29(火) 9:05〜');
+    expect(fillPlaceholders('{{ 検査日時 : YYYY年MM月DD日 HH時mm分 }}', fields)).toBe('2026年12月29日 09時05分');
+    expect(fillPlaceholders('{{検査日：M月D日(曜)}}', fields)).toBe('12月29日(火)');
+    expect(fillPlaceholders('{{開始時刻：H:mm}}〜{{終了時刻：H:mm}}', fields)).toBe('9:05〜10:05');
+    // 形のない書き方は今までどおり。
+    expect(fillPlaceholders('{{検査日時}}', fields)).toBe('12月29日（火） 09:05');
+  });
+
+  it('形が使う日付や時刻が無ければ空（欠けたものを出さない）', () => {
+    expect(fillPlaceholders('[{{検査日時：M/D H:mm}}]', buildFields({ date: '2026-12-29' }))).toBe('[]');
+    expect(fillPlaceholders('[{{検査日時：M/D H:mm}}]', buildFields({ time: '12:00' }))).toBe('[]');
+    // 検査日は時刻を持たない。
+    expect(fillPlaceholders('[{{検査日：H:mm}}]', buildFields({ date: '2026-12-29', time: '12:00' }))).toBe('[]');
+    expect(formatDateTime('〜', '', '')).toBe('〜');
+    expect(formatDateTime('H', '', '24:30')).toBe('24');
+  });
+
+  it('形は日付・時刻の名前にだけ書ける（ほかは差し込めない名前として残す）', () => {
+    expect(fillPlaceholders('{{物件名：M/D}}', { propertyName: 'A' })).toBe('{{物件名：M/D}}');
+    expect(unknownPlaceholders('{{物件名：M/D}} {{検査日時：M/D}} {{日時：M/D}}')).toEqual(['物件名：M/D', '日時：M/D']);
+  });
+
   it('名前の一覧は、画面の値のどれかに対応する', () => {
     const fields = buildFields({});
     Object.values(PLACEHOLDERS).forEach((key) => expect(Object.hasOwn(fields, key)).toBe(true));
@@ -159,6 +184,7 @@ describe('値の組み立て', () => {
       propertyId: '1',
       address: '住所',
       inspectionName: '第2回検査',
+      date: '2026-12-04',
       dateTimeText: '12月4日（金） 10:30',
       dateText: '12月4日（金）',
       startTime: '10:30',
