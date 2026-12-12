@@ -178,7 +178,7 @@ class Mailbox:
 
     def open(self, name: str, readonly: bool) -> int:
         """フォルダを開き、UIDVALIDITY を返す。"""
-        typ, data = self._conn.select(name, readonly=readonly)
+        typ, data = self._conn.select(quote(name), readonly=readonly)
         _check(typ, data, f"フォルダ「{decode_mutf7(name)}」を開くの")
         _, values = self._conn.response("UIDVALIDITY")
         return int(values[0]) if values and values[0] else 0
@@ -234,7 +234,7 @@ class Mailbox:
                 "一緒に消えてしまうため、移しませんでした。メールソフトでフォルダを整理してください。",
                 409,
             )
-        typ, data = self._conn.uid("COPY", message_set, trash)
+        typ, data = self._conn.uid("COPY", message_set, quote(trash))
         _check(typ, data, "ゴミ箱へのコピー")
         typ, data = self._conn.uid("STORE", message_set, "+FLAGS.SILENT", "(\\Deleted)")
         _check(typ, data, "削除の印付け")

@@ -102,9 +102,9 @@ def test_modified_utf7_names_are_decoded():
 
 def test_open_returns_uidvalidity_and_fails_loudly():
     box = mailbox()
-    validity = box.open("Archive", readonly=True)
+    validity = box.open("Sent Messages", readonly=True)
     assert validity == 7
-    assert box._conn.calls[-1] == ("SELECT", "Archive", True)
+    assert box._conn.calls[-1] == ("SELECT", '"Sent Messages"', True)  # 空白を含む名前もクォートして渡す
     box._conn.uidvalidity = [None]
     validity = box.open("Archive", readonly=False)
     assert validity == 0
@@ -173,9 +173,9 @@ def test_move_uses_uid_move_when_the_server_has_it():
 
 def test_move_with_uidplus_copies_then_expunges_only_those_uids():
     box = mailbox(capabilities=b"IMAP4rev1 UIDPLUS")
-    box.move_to_trash([1, 2], "Trash")
+    box.move_to_trash([1, 2], "Deleted Messages")
     assert box._conn.calls == [
-        ("COPY", "1,2", "Trash"),
+        ("COPY", "1,2", '"Deleted Messages"'),
         ("STORE", "1,2", "+FLAGS.SILENT", "(\\Deleted)"),
         ("EXPUNGE", "1,2"),
     ]
@@ -375,3 +375,13 @@ def test_a_connection_lost_right_after_login_is_a_readable_error(fake_ssl, monke
     monkeypatch.setattr(FakeSSL, "shutdown", lambda self: (_ for _ in ()).throw(OSError("x")), raising=False)
     with pytest.raises(ImapError, match="接続が切れました"):
         imap.connect("imap.mail.me.com", "me", "pw")
+
+
+def test_quoted_names_pass_through_imaplib_unchanged():
+    # imaplib（3.13 以降）は名前を自分でもクォートするが、クォート済みならそのまま送る（二重にならない）
+    import imaplib
+
+    conn = imaplib.IMAP4.__new__(imaplib.IMAP4)
+    conn._encoding = "utf-8"
+    for name in ["Sent Messages", 'a"b', "a\\b", "Trash"]:
+        assert conn._astring(imap.quote(name)) == imap.quote(name).encode()
