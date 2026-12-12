@@ -268,17 +268,15 @@ Apple アカウントの設定の変更には使えず、利用者が `account.a
 
 | | 権限 | 絞り方 |
 | --- | --- | --- |
-| portal-api | シークレットの作成（`secrets.create`） | プロジェクト単位の権限なので、名前では絞れない見込み（下記） |
-| portal-api | 版の追加・破棄、シークレットの削除（`versions.add`・`versions.destroy`・`secrets.delete`）。**版の読み取り（`versions.access`）は付けない** | カスタムロールにし、IAM の条件 `resource.name.startsWith("projects/<番号>/secrets/imap-password--")` で絞る |
+| portal-api | シークレットの作成、版の追加・破棄、シークレットの削除（`secrets.create`・`versions.add`・`versions.destroy`・`secrets.delete`）。**版の読み取り（`versions.access`）は付けない** | カスタムロールにし、IAM の条件 `resource.name.startsWith("projects/<番号>/secrets/imap-password--")` で絞る（作成も含めて効く。下記） |
 | コピー・削除のジョブ | 版の読み取り（`roles/secretmanager.secretAccessor`） | 同じ条件で絞る |
 | デプロイ用 SA | シークレットの一覧と削除（プレビューの片付け） | 同じ条件で絞る |
 
 * インターネットに面した portal-api は、**保存した後のパスワードを読めない**。画面にも返さない
-* シークレットの作成は、作るシークレットではなくプロジェクトに対する権限として判定されるため、名前の接頭辞の条件が
-  効かない見込みです。その場合 portal-api は任意の名前のシークレットを作れますが、作れるだけで、ほかのシークレットの
-  中身は読めず（作った人にも読む権限は付かない）、IAM の設定（`setIamPolicy`）も変えられません。既にある名前で作ることも
-  できないので、ほかの人のシークレットを置き換えることもできません。**条件がどう効くかはまだ実際には確かめていない**ので、
-  セットアップのときに確かめ、この文書に書きます
+* 名前の条件は**シークレットの作成にも効きます**（作るシークレットの名前で判定される）。本番の環境で、条件付きの
+  カスタムロールだけを付けた portal-api が、PR プレビューから `imap-password--…` のシークレットを作れることを
+  確かめました（2026-12-12）。portal-api はこの接頭辞のシークレットしか作れず、作れても読めず、IAM の設定
+  （`setIamPolicy`）も変えられません
 * Secret Manager のデータアクセスログ（`DATA_READ`）を有効にしておくと、**どの利用者のシークレットを、どのサービスアカウントが
   いつ読んだか**が Cloud Audit Logs に残る（ジョブ以外が読んでいないかを確かめられる）
 

@@ -479,10 +479,8 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
   --role "projects/$PROJECT_ID/roles/mailArchivePreviewCleaner" --condition None
 ```
 
-* `secrets.create` と `secrets.list` はプロジェクトに対して判定されるので、名前の条件が付いた
-  バインディングでは**効かない（作成に失敗する）かもしれません**。保存で権限のエラーが出たら、作成だけを条件なしの
-  別のカスタムロールに分けてください（読む権限は付かないので、ほかのシークレットの中身は読めません）。
-  どちらになったかを確かめたら、ツールの文書の「権限（IAM）」に書いてください
+* 名前の条件は `secrets.create` にも効きます（作るシークレットの名前で判定される。確かめ済み）。`secrets.list` は
+  プロジェクトに対して判定されるので、デプロイ用 SA の片付けのロールは条件なしで付けます
 * portal-api と 2 つのジョブ、ジョブ同士の間に `serviceAccountUser`・`serviceAccountTokenCreator` を付けないこと
   （互いになりすませると、権限を分けた意味がなくなります）。
   `gcloud iam service-accounts get-iam-policy "$COPY_SA"` などで確かめます
