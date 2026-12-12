@@ -45,7 +45,7 @@ MAX_ATTACHMENTS = 20
 _FILES = "https://www.googleapis.com/drive/v3/files"
 _UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
 _FOLDER_MIME = google_drive.FOLDER_MIME
-_JSON_MIME = "application/json"
+JSON_MIME = "application/json"
 _RETRY_STATUSES = (429, 500, 502, 503, 504)
 # Drive は書き込みの上限を 403 で返すことがある。この理由のときだけ、429 と同じくやり直す。
 _RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}

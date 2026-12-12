@@ -188,9 +188,8 @@ def _export_folder(mailbox, session, folder_id, folder, since, now, done, partia
             exported = drive_export.build(raw, label, message, prefix, _now())
             for attachment in exported.attachments:
                 drive_export.upload(session, folder_id, attachment.name, attachment.content, attachment.mime_type)
-            drive_export.upload(
-                session, folder_id, f"{prefix}.json", drive_export.document_bytes(exported.document), "application/json"
-            )
+            document = drive_export.document_bytes(exported.document)
+            drive_export.upload(session, folder_id, f"{prefix}.json", document, drive_export.JSON_MIME)
         except Exception as e:  # 壊れたメールや Drive との通信の失敗は、そのメールだけの失敗にして続ける
             status["failed"] += 1
             _note(status, common.issue(candidate, common.error_text(e)))
