@@ -12,8 +12,13 @@
 """
 
 import json
+import threading
 import time
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from google.auth.transport import requests as google_auth_requests
 
 from .. import google_drive
 from ..errors import PortalError
@@ -32,10 +37,33 @@ _UPLOAD = "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages"
 # 止めない。2 日はタイムゾーンと Date の読み方の違いの余裕。
 STOP_MARGIN_SECONDS = 2 * 24 * 60 * 60
 _PAGE_SIZE = 500
+# 1 ページ分のメールの metadata を、これだけ並べて読む（1 本ずつでは往復待ちで毎秒 10〜20 通）。
+# messages.get は 1 通 5 単位で、利用者ごとの上限は毎秒 250 単位（毎秒 50 通）なので、本数とは
+# 別に、始める間隔を _PER_SECOND 通に抑える（並べても上限を超えず、429 のやり直しに頼らない）。
+_WORKERS = 4
+_PER_SECOND = 40
+_REFRESH_MARGIN = timedelta(minutes=10)
 _RETRY_STATUSES = (429, 500, 502, 503, 504)
 _RETRIES = 5
 # これより大きいメールは resumable upload で送る（multipart は 5 MB までの案内のため）。
 MULTIPART_LIMIT_BYTES = 5 * 1024 * 1024
+
+
+class _Pacer:
+    """呼び出しの始まりを、毎秒 per_second 回までに間引く（スレッドをまたいで共有する）。"""
+
+    def __init__(self, per_second: float):
+        self._interval = 1 / per_second
+        self._lock = threading.Lock()
+        self._next = 0.0
+
+    def wait(self):
+        with self._lock:
+            now = time.monotonic()
+            start = max(now, self._next)
+            self._next = start + self._interval
+        if start > now:
+            _sleep(start - now)
 
 
 class GmailError(PortalError):
@@ -114,6 +142,50 @@ def _message(session, message_id: str) -> GmailMessage | None:
     )
 
 
+def _day(ms: int) -> str:
+    """進み具合のログに出す日付（日本時間）。"""
+    return datetime.fromtimestamp(ms / 1000, matching.TOKYO).date().isoformat()
+
+
+def _read_page(session, ids: list[str], pacer: _Pacer) -> list[GmailMessage | None]:
+    """1 ページ分のメールの metadata を並べて読む（順番は ids のまま）。
+
+    1 通でも失敗したら、まだ始めていない分は取りやめて例外を返す（残りを読み切るまで待たない）。
+    キャンセルの合図（SIGTERM）の例外も同じ。そのとき動いている呼び出し（最大 _WORKERS 本）は
+    最後まで走るが、処理中の印は合図を受けた時点で外してある（common._terminate）。
+    """
+
+    def read(message_id):
+        pacer.wait()
+        return _message(session, message_id)
+
+    _refresh_if_needed(session)
+    pool = ThreadPoolExecutor(max_workers=_WORKERS)
+    try:
+        futures = [pool.submit(read, i) for i in ids]
+        done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+        for future in done:
+            if future.exception() is not None:
+                raise future.exception()  # まだ動いているものの終わりを待たずに返す（残りは finally で取りやめる）
+        return [f.result() for f in futures]
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _refresh_if_needed(session):
+    """並べて読む前に、代理アクセスのトークンをこのスレッドで新しくしておく（残りが短ければ）。
+
+    期限が並べた呼び出しの途中で来ると、各スレッドが同じ資格情報を一斉に取り直しうるため。
+    1 ページは数十秒で読み終わるので、10 分の余裕があれば途中で切れることは無い。
+    """
+    credentials = getattr(session, "credentials", None)
+    if credentials is None:
+        return
+    expiry = credentials.expiry  # google-auth は UTC の naive な日時で持つ
+    if expiry is None or expiry.replace(tzinfo=UTC) - datetime.now(UTC) < _REFRESH_MARGIN:
+        credentials.refresh(google_auth_requests.Request())
+
+
 def scan(session, oldest_epoch: int | None, deadline: float | None = None) -> list[GmailMessage]:
     """Gmail のメール（ゴミ箱・迷惑メールも）を新しいほうから読み、照合キーのあるものを返す。
 
@@ -124,7 +196,13 @@ def scan(session, oldest_epoch: int | None, deadline: float | None = None) -> li
     （初回は何万通にもなり、タスクの時間の上限を超えうるため）。
     """
     stop_ms = None if oldest_epoch is None else (oldest_epoch - STOP_MARGIN_SECONDS) * 1000
+    if stop_ms is None:
+        print("  Gmail: 全部を新しい順に読みます")
+    else:
+        print(f"  Gmail: 新しい順に {_day(stop_ms)} ごろまで読みます")
     found: list[GmailMessage] = []
+    read = 0
+    pacer = _Pacer(_PER_SECOND)
     page_token = None
     while True:
         if deadline is not None and time.monotonic() > deadline:
@@ -133,13 +211,13 @@ def scan(session, oldest_epoch: int | None, deadline: float | None = None) -> li
         if page_token:
             params["pageToken"] = page_token
         page = _request(session, "GET", f"{_API}/messages", "一覧の読み出し", params=params)
-        times = []
-        for item in page.get("messages", []):
-            message = _message(session, item["id"])
-            if message is None:
-                continue
-            found.append(message)
-            times.append(message.internal_ms)
+        ids = [item["id"] for item in page.get("messages", [])]
+        messages = [m for m in _read_page(session, ids, pacer) if m is not None]
+        found.extend(messages)
+        times = [m.internal_ms for m in messages]
+        read += len(ids)
+        reached = f"（{_day(min(times))} まで）" if times else ""
+        print(f"  Gmail: {read} 通を確かめました{reached}")
         page_token = page.get("nextPageToken")
         if not page_token:
             return found

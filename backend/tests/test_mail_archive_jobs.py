@@ -265,7 +265,7 @@ def test_copy_records_failures_and_keeps_going(world, monkeypatch):
     assert [f["reason"] for f in status["failures"]] == ["読めません"]  # 上限で切る
 
 
-def test_copy_stops_at_the_deadline_and_continues_next_time(world, monkeypatch):
+def test_copy_stops_at_the_deadline_and_continues_next_time(world, monkeypatch, capsys):
     world.mailbox = FakeMailbox({"Sent Messages": [mail(1, key("a")), mail(2, key("b"))], "Archive": []})
     world.users = {EMAIL: SETTINGS}
     ticks = iter([0, 0, 0, 10**9])  # 実行の始め・利用者の前・1 通目・2 通目
@@ -273,6 +273,9 @@ def test_copy_stops_at_the_deadline_and_continues_next_time(world, monkeypatch):
     copy_job.run()
     status = world.merged[0][1]["copy"]
     assert status["incomplete"] and status["copied"] == 1
+    out = capsys.readouterr().out
+    assert "コピー: 1/2 通（取り込み 1、失敗 0、重複 0）" in out
+    assert "時間を使い切ったので、残りは次の回にコピーします" in out
 
 
 def test_copy_with_nothing_to_match_does_not_read_gmail(world):
@@ -378,7 +381,7 @@ def test_delete_without_a_trash_folder_moves_nothing(world):
     assert "ゴミ箱のフォルダが見つからない" in world.merged[0][1]["delete"]["error"]
 
 
-def test_delete_skips_a_folder_whose_uids_were_renumbered(world):
+def test_delete_skips_a_folder_whose_uids_were_renumbered(world, capsys):
     world.mailbox = FakeMailbox({"Sent Messages": [mail(1, key("a"))], "Archive": []})
     world.mailbox.validity_after = 8
     world.gmail_messages = [in_gmail(key("a"))]
@@ -386,9 +389,10 @@ def test_delete_skips_a_folder_whose_uids_were_renumbered(world):
     delete_job.run()
     assert world.mailbox.moved == []
     assert world.merged[0][1]["delete"]["skips"][0]["reason"] == "フォルダの UID が振り直されたので移しませんでした"
+    assert "フォルダ「Sent Messages」: UID が振り直されていたので移しません" in capsys.readouterr().out
 
 
-def test_delete_moves_in_chunks_and_records_move_failures(world, monkeypatch):
+def test_delete_moves_in_chunks_and_records_move_failures(world, monkeypatch, capsys):
     monkeypatch.setattr(delete_job, "_MOVE_CHUNK", 1)
     monkeypatch.setattr(delete_job.common, "MAX_ISSUES", 1)
     keys = [key(n) for n in "ab"]
@@ -399,6 +403,10 @@ def test_delete_moves_in_chunks_and_records_move_failures(world, monkeypatch):
     delete_job.run()
     status = world.merged[0][1]["delete"]
     assert status["moved"] == 0 and status["skipped"] == 2 and len(status["skips"]) == 1
+    out = capsys.readouterr().out
+    assert f"{EMAIL}: 削除を始めます" in out
+    assert "ゴミ箱へ移すもの 2 通、残すもの 0 通" in out
+    assert "フォルダ「Sent Messages」: 1 通を移せませんでした" in out
 
 
 def test_delete_with_only_unmatchable_mails_does_not_read_gmail(world):
@@ -503,7 +511,7 @@ def test_copy_rereads_the_settings_after_taking_the_lock(world, monkeypatch, cap
     assert world.released == [EMAIL, "gone@example.co.jp"]
 
 
-def test_delete_reconnects_and_keeps_the_approval_when_time_runs_out(world, monkeypatch):
+def test_delete_reconnects_and_keeps_the_approval_when_time_runs_out(world, monkeypatch, capsys):
     connects = []
     monkeypatch.setattr(imap, "connect", lambda host, user, pw: connects.append(host) or world.mailbox)
     ticks = iter([0, 0, 10**9])  # 実行の始め・利用者の前・最初の塊
@@ -517,6 +525,7 @@ def test_delete_reconnects_and_keeps_the_approval_when_time_runs_out(world, monk
     status = world.merged[0][1]["delete"]
     assert status["incomplete"] and status["moved"] == 0
     assert "approved_cutoff" not in status  # 承認を残して続きに回す
+    assert "時間を使い切ったので、残りは次の回に移します" in capsys.readouterr().out
 
 
 def test_delete_does_not_clear_a_newer_approval(world, monkeypatch):
@@ -582,7 +591,7 @@ def test_dry_run_is_pending_only_when_requested_for_saved_settings():
     assert not dry_run_job.pending({**REQUESTED, "dry_run": {"pending": False}})
 
 
-def test_dry_run_counts_what_would_be_copied_and_writes_nothing(world):
+def test_dry_run_counts_what_would_be_copied_and_writes_nothing(world, capsys):
     a, b, c, d = key("a"), key("b"), key("c"), key("d")
     world.mailbox = FakeMailbox(
         {
@@ -602,6 +611,8 @@ def test_dry_run_counts_what_would_be_copied_and_writes_nothing(world):
     assert status["pending"] is False and status["requested_at"] == NOW
     assert status["cutoff"] == "2026-11-12" and status["finished_at"] == NOW and status["error"] is None
     assert world.released == [EMAIL]
+    out = capsys.readouterr().out
+    assert f"{EMAIL}: ドライランを始めます" in out and "フォルダ「Archive」: 読み終えました" in out
 
 
 def test_dry_run_keeps_the_list_short(world, monkeypatch):
@@ -716,3 +727,20 @@ def test_cancel_releases_the_lock(world, monkeypatch):
     assert released_first == [{EMAIL}]  # 後片付けより先に、持っている印を外しに行く
     assert world.released == [EMAIL] and not world.locks
     assert world.merged == []  # 途中の結果は書かない（依頼は残り、次に押せば数え直す）
+
+
+def test_progress_is_logged_while_it_runs(world, monkeypatch, capsys):
+    # 実行中の様子が Cloud Run のログで分かる（件名などメールの中身は出さない）
+    from app.mail_archive import common
+
+    monkeypatch.setattr(copy_job, "_PROGRESS_EVERY", 1)
+    world.mailbox = FakeMailbox({"Sent Messages": [mail(1, key("a")), mail(2, key("b"))], "Archive": []})
+    world.users = {EMAIL: SETTINGS}
+    assert common.run_main(copy_job.run) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("始めます\n") and out.endswith("終わりました\n")
+    assert f"{EMAIL}: コピーを始めます" in out
+    assert "フォルダ「Sent Messages」: 2026-11-12 より前 2 通のヘッダーを読みます" in out
+    assert "Gmail にあるもの 0 通、コピーするもの 2 通" in out
+    assert "コピー: 1/2 通（取り込み 1、失敗 0、重複 0）" in out
+    assert "件名" not in out

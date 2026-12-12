@@ -65,14 +65,10 @@ def _delete(email, settings, cutoff, deadline, status):
     password = passwords.read_password(email)
     folders = settings["folders"]
     validity = {}
-    candidates = []
     mailbox = imap.connect(settings["host"], settings["username"], password)
     try:
         trash = trash_folder(mailbox, settings)
-        for folder in folders:
-            validity[folder["name"]] = mailbox.open(folder["name"], readonly=True)
-            uids = mailbox.search_before(cutoff)
-            candidates.extend(common.Candidate(folder, m) for m in mailbox.fetch_headers(uids))
+        candidates = common.collect(mailbox, folders, cutoff, readonly=True, validity=validity)
     finally:
         mailbox.logout()
     keyed = [c for c in candidates if c.message.key is not None]
@@ -88,6 +84,7 @@ def _delete(email, settings, cutoff, deadline, status):
             _skip(status, candidate, reason)
         else:
             movable.setdefault(candidate.folder["name"], []).append(candidate)
+    print(f"  ゴミ箱へ移すもの {sum(len(m) for m in movable.values())} 通、残すもの {status['skipped']} 通")
     if not movable:
         return
     mailbox = imap.connect(settings["host"], settings["username"], password)
@@ -99,14 +96,18 @@ def _delete(email, settings, cutoff, deadline, status):
 
 def _move(mailbox, movable, validity, trash, deadline, status):
     for name, mine in movable.items():
+        label = mine[0].folder.get("label") or name
         # 確かめた後に UID が別のメールを指していないよう、UIDVALIDITY を確かめ直す。
         if mailbox.open(name, readonly=False) != validity[name]:
+            print(f"  フォルダ「{label}」: UID が振り直されていたので移しません")
             for candidate in mine:
                 _skip(status, candidate, "フォルダの UID が振り直されたので移しませんでした")
             continue
+        moved = 0
         for start in range(0, len(mine), _MOVE_CHUNK):
             if time.monotonic() > deadline:
                 status["incomplete"] = True
+                print("  1 回の実行の時間を使い切ったので、残りは次の回に移します")
                 return
             chunk = mine[start : start + _MOVE_CHUNK]
             try:
@@ -114,8 +115,11 @@ def _move(mailbox, movable, validity, trash, deadline, status):
             except PortalError as e:
                 for candidate in chunk:
                     _skip(status, candidate, str(e))
+                print(f"  フォルダ「{label}」: {len(chunk)} 通を移せませんでした（{e}）")
                 continue
             status["moved"] += len(chunk)
+            moved += len(chunk)
+            print(f"  フォルダ「{label}」: {start + len(chunk)}/{len(mine)} 通を確かめ、{moved} 通を移しました")
 
 
 def _reason_to_keep(by_key, message) -> str | None:
@@ -153,6 +157,7 @@ def run() -> int:
         if not token:
             print(f"{email}: ほかの実行が処理中なので飛ばします")
             continue
+        print(f"{email}: 削除を始めます")
         try:
             # 一覧を読んだ後に承認や設定が変わった・消された場合に備え、印を取ってから読み直す。
             settings = store.get(email)

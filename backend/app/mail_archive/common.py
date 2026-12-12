@@ -4,7 +4,7 @@ import os
 import signal
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 
 from ..errors import PortalError
 from . import gmail, imap, matching, store
@@ -12,7 +12,7 @@ from . import gmail, imap, matching, store
 # 前回の結果に残す、失敗・飛ばしたメールの件数の上限（Firestore のドキュメントを膨らませない）。
 MAX_ISSUES = 100
 # 画面に出す日時の時間帯（利用者はみな日本）。
-TOKYO = timezone(timedelta(hours=9))  # 夏時間は無いので固定でよい（tzdata に頼らない）
+TOKYO = matching.TOKYO
 # 1 回の実行で使ってよい時間（分）。超えたら残りは次の回に回す。
 DEFAULT_TIME_BUDGET_MINUTES = 360
 
@@ -58,7 +58,10 @@ def collect(
         if validity is not None:
             validity[folder["name"]] = opened
         uids = mailbox.search_before(cutoff)
+        label = folder.get("label") or folder["name"]
+        print(f"  フォルダ「{label}」: {cutoff} より前 {len(uids)} 通のヘッダーを読みます")
         found.extend(Candidate(folder, m) for m in mailbox.fetch_headers(uids))
+        print(f"  フォルダ「{label}」: 読み終えました")
     return found
 
 
@@ -112,7 +115,10 @@ def run_main(run) -> int:
     などに待たされて、SIGKILL までの猶予を使い切らないよう、先に）、それから例外で抜ける。
     """
     signal.signal(signal.SIGTERM, _terminate)
-    return run()
+    print("始めます")
+    code = run()
+    print("終わりました")
+    return code
 
 
 def _terminate(signum, frame):
