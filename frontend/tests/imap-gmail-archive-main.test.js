@@ -127,6 +127,7 @@ describe('はじめての設定', () => {
     const counts = [...$('folders').querySelectorAll('.archive-count')].map((c) => c.textContent);
     expect(counts).toEqual(['2026-11-12 より前のメール 12 通']); // 数えられなかったフォルダには出さない
     const selects = [...$('folders').querySelectorAll('select')];
+    selects.forEach((select) => expect($('folders').querySelector(`label[for="${select.id}"]`)).not.toBeNull()); // ラベルは上、選択と結び付ける
     expect(selects.map((s) => s.dataset.name)).toEqual(['INBOX', 'Sent Messages']); // ゴミ箱は出さない
     expect(selects.map((s) => s.value)).toEqual(['', 'sent']);
     expect($('trash').value).toBe('Deleted Messages');
