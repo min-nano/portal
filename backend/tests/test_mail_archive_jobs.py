@@ -315,9 +315,13 @@ def test_users_who_are_not_due_or_locked_are_skipped(world, capsys):
         "busy@example.co.jp": SETTINGS,
     }
     world.locks.add("busy@example.co.jp")
+    world.users["new@example.co.jp"] = {**SETTINGS, "password_set": False}
     copy_job.run()
     assert world.merged == []
-    assert "busy@example.co.jp: ほかの実行が処理中" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "busy@example.co.jp: ほかの実行が処理中" in out
+    assert f"{EMAIL}: 前回のコピー（2026-12-12）から 4 週たっていないので飛ばします（2027-01-08 以降の回で処理します）" in out
+    assert "new@example.co.jp: パスワードかフォルダが未設定なので飛ばします" in out
 
 
 # --- 削除 --------------------------------------------------------------------

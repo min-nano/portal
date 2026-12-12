@@ -345,7 +345,7 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
   `mail-archive-delete`・`mail-archive-dry-run`）を作り直し、Scheduler のジョブ `mail-archive-copy-weekly` を作るか同じ設定に
   そろえる。リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL`・`MAIL_ARCHIVE_SCHEDULER_SA_EMAIL`
   が無ければ作らない（このツールを使わない環境）
-* 実行中の様子は Cloud Run のジョブの実行のログに出る（始めと終わり、利用者ごとの開始、フォルダごとの対象の件数、
+* 実行中の様子は Cloud Run のジョブの実行のログに出る（始めと終わり、利用者ごとの開始と、飛ばした理由（コピーは、前回から間隔がたっていない・設定が足りない）、フォルダごとの対象の件数、
   Gmail をどこまで遡ったか（ページごと）、IMAP サーバーの機能とゴミ箱へ移す方法、照合キーが合ったメールの大きさの差、コピーは 100 通ごと・削除は移すまとまりごとの進み具合、時間切れや
   UID の振り直しで途中でやめたこと、利用者ごとの結果）。
   件名や差出人などメールの中身は出さない
