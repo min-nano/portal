@@ -61,8 +61,8 @@ IMAP サーバー  ／  Gmail（本人になりかわって、domain-wide delega
 ジョブは毎日動き、前回のコピーから 1 か月たった利用者だけを処理します（初回は設定の保存の翌日）。
 
 1. 設定したフォルダごとに読み取り専用（`EXAMINE`）で開き、`UID SEARCH BEFORE <今日 − 30 日>` で古いメールの UID を取る
-2. それらの `Message-ID`・`Date`・大きさを `UID FETCH (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE)] RFC822.SIZE FLAGS)` で取る
-3. Gmail のメールを新しいほうから、**IMAP のいちばん古い候補の日付まで**読んで `Message-ID` を集め（下記）、
+2. それらの照合キー（下記）のヘッダーと大きさを `UID FETCH (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM SUBJECT)] RFC822.SIZE FLAGS)` で取る
+3. Gmail のメールを新しいほうから、**IMAP のいちばん古い候補の日付まで**読んで照合キーを集め（下記）、
    その中に無いものだけを `BODY.PEEK[]` で取る（`PEEK` なので既読の印は変わらない）
 4. Gmail の `users.messages.insert` に元のメール（RFC 822）をそのまま渡す
    * `internalDateSource=dateHeader`（Gmail での日付をメールの `Date` にする）
@@ -80,7 +80,7 @@ Gmail API の利用者ごとの上限は insert で毎秒 10 通程度）。
 ### 「まだ Gmail に無いもの」の判定
 
 **Gmail の中だけで判定します**（Firestore に取り込んだメールの一覧は持たない。メールが増えても膨らまない）。
-Gmail のメールの `Message-ID` を集め（範囲は下記の「日付で読む範囲を絞る」）、IMAP のメールの `Message-ID` と突き合わせます。
+Gmail のメールの照合キーを集め（範囲は下記の「日付で読む範囲を絞る」）、IMAP のメールの照合キーと突き合わせます。
 
 Gmail を `rfc822msgid:` で検索する方法は採りません。検索（`q`）は `gmail.metadata` では使えず、
 `gmail.readonly`（**全社員の全メールの本文を読める**スコープ）が要るためです。一覧とヘッダーの読み出しは
@@ -91,7 +91,20 @@ Gmail のメールのほとんどが取り込んだものになり、絞る意�
 * insert した時点で Gmail にあるので、insert の直後にジョブが落ちても、次回は「ある」と分かる（重複しない）
 * Gmail でゴミ箱に入れたものも「ある」とみなし、取り込み直さない（`includeSpamTrash=true`）
 * **`Message-ID` の無いメールは突き合わせられないので取り込まず**、画面で知らせる（まれ）
-* IMAP の中に同じ `Message-ID` のメールが複数あれば、1 通だけ取り込む
+* IMAP の中に照合キーまで同じメールが複数あれば、1 通だけ取り込む
+
+### 照合キー
+
+`Message-ID` は送る側のソフトが付けるもので、一意である保証はありません（作りの悪いソフトや迷惑メールが
+同じものを使い回す、手で送り直したものが同じものを持つ、など）。そこで、**`Message-ID`・`Date`・`From`・`Subject`
+の 4 つがすべて同じ**ときだけ同じメールとみなします。4 つとも `messages.get(format=metadata, metadataHeaders=…)`
+で読めるので、`gmail.metadata` のままで済みます。
+
+* 比べる前にそろえる: `Subject`・`From` は MIME のエンコード（`=?UTF-8?B?…?=`）を解いて空白を詰める、`Date` は
+  時刻（UTC の秒）にして比べる。`From` は表示名を除いたアドレスだけを、大文字小文字を区別せずに比べる
+* **合わなければ「無い」とみなす**。コピーでは取り込み（重複しても失われない側に倒す）、削除では消さない
+* 本文の一致までは確かめない。本文を読むには `gmail.readonly` が要るためで、4 つのヘッダーがすべて同じで
+  本文だけ違うメールは、実際にはまず無いと考える
 
 ### 日付で読む範囲を絞る
 
@@ -119,10 +132,10 @@ Gmail の全メールは読みません。**IMAP の候補のうち、いちば�
 承認は「前回のコピーで対象にした日付（今日 − 30 日）より前のメール」に対して行い、Firestore には
 承認した日付の境目だけを残します。承認の後にコピーしたものは含みません。
 
-削除のたびに、コピーと同じく Gmail のメールを（同じく日付で範囲を絞って）読んで `Message-ID` とラベルを集め、
+削除のたびに、コピーと同じく Gmail のメールを（同じく日付で範囲を絞って）読んで照合キーとラベルを集め、
 IMAP のメール 1 通ごとに次を**すべて**確かめてから消します。どれかが合わなければ消さずに飛ばし、画面で知らせます。
 
-1. Gmail: 同じ `Message-ID` のメールがあり、`TRASH` と `SPAM` のラベルが無いこと
+1. Gmail: 照合キーの同じメールがあり、`TRASH` と `SPAM` のラベルが無いこと
    （利用者が Gmail で消したものは IMAP からも消さない）
 2. IMAP: `INTERNALDATE` が承認した境目より前で、`Message-ID` があること（無いものは取り込んでいないので消さない）
 
@@ -215,10 +228,10 @@ Firestore のドキュメントに置けるので、こちらを採ります（�
 | 場所 | 中身 |
 | --- | --- |
 | `backend/app/tools/imap_gmail_archive.py` | 設定の読み書き・接続の確認・削除の承認の API |
-| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と `Message-ID` の突き合わせ、KMS、ジョブの入口 |
+| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と照合キーの突き合わせ、KMS、ジョブの入口 |
 | `frontend/src/imap-gmail-archive/` | 設定の画面と、前回の結果の表示 |
 | `docs/tools/imap-gmail-archive.md`・`docs/setup.md` | リリース時にこの文書から移す（KMS の鍵・ジョブの SA・委任のスコープ・Scheduler の手順） |
 
-テストでは IMAP サーバーと Gmail・KMS を偽物に差し替え、特に**削除の条件**（Gmail に無い・ゴミ箱にある・
+テストでは IMAP サーバーと Gmail・KMS を偽物に差し替え、特に**削除の条件**（Gmail に無い・ゴミ箱にある・照合キーの一部だけが合う・
 `UIDVALIDITY` が変わった・`Message-ID` が無い・`UIDPLUS` が無くほかに `\Deleted` がある、のどれでも消さない）を
 1 つずつ確かめます。
