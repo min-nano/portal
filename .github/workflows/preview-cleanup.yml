@@ -218,17 +218,22 @@ jobs:
         # 権限不足などは失敗にする。
         if: vars.MAIL_ARCHIVE_COPY_SA_EMAIL != ''
         run: |
+          # 標準エラーは名前の一覧に混ぜない（gcloud の WARNING をシークレットの名前と取り違えるため）
+          err="$(mktemp)"
           if ! out="$(gcloud secrets list --project '${{ vars.PROJECT_ID }}' \
               --filter="labels.portal-channel=pr-$PR AND labels.portal-tool=imap-gmail-archive" \
-              --format='value(name.basename())' 2>&1)"; then
-            if grep -qiE 'SERVICE_DISABLED|has not been used|is disabled' <<<"$out"; then
-              echo "$out"
+              --format='value(name.basename())' 2>"$err")"; then
+            cat "$err"
+            if grep -qiE 'SERVICE_DISABLED|has not been used|is disabled' "$err"; then
               echo "Secret Manager を使っていないので、消すものはありません（正常）"
               exit 0
             fi
-            echo "$out"
             echo "::error::Secret Manager のシークレットを一覧できませんでした"
             exit 1
+          fi
+          cat "$err"
+          if [ -z "$out" ]; then
+            echo "pr-$PR のシークレットはありません（正常）"
           fi
           for name in $out; do
             gcloud secrets delete "$name" --project '${{ vars.PROJECT_ID }}' --quiet
