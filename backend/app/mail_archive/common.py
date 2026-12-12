@@ -1,12 +1,13 @@
 """コピーと削除のジョブに共通のもの（候補の読み出し・Gmail との突き合わせ・前回の結果）。"""
 
 import os
+import signal
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 from ..errors import PortalError
-from . import gmail, imap, matching
+from . import gmail, imap, matching, store
 
 # 前回の結果に残す、失敗・飛ばしたメールの件数の上限（Firestore のドキュメントを膨らませない）。
 MAX_ISSUES = 100
@@ -101,3 +102,19 @@ def _readable_date(key: matching.Key | None) -> str:
     if seconds is None:
         return ""
     return datetime.fromtimestamp(seconds, TOKYO).strftime("%Y-%m-%d %H:%M")
+
+
+def run_main(run) -> int:
+    """ジョブの入口。キャンセル（Cloud Run が送る SIGTERM）を SystemExit に変えてから run を呼ぶ。
+
+    SIGTERM を既定のまま受けると、プロセスがその場で終わり、処理中の印が期限（lock_minutes）まで
+    残って、その間ほかの実行が飛ばされる。合図を受けたら、まず印を外し（後片付けの IMAP の LOGOUT
+    などに待たされて、SIGKILL までの猶予を使い切らないよう、先に）、それから例外で抜ける。
+    """
+    signal.signal(signal.SIGTERM, _terminate)
+    return run()
+
+
+def _terminate(signum, frame):
+    store.release_all()
+    raise SystemExit(128 + signum)

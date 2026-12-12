@@ -617,3 +617,45 @@ def test_update_existing_writes_nested_fields_only_when_the_document_exists(fire
     firestore.fail = True
     with pytest.raises(settings_store.SettingsError, match="Firestore"):
         store.update_existing("me@example.co.jp", {"x": 1})
+
+
+def test_release_all_frees_what_this_run_holds(firestore, capsys):
+    token = store.acquire("me@example.co.jp", "copy", minutes=10)
+    assert store._held == {"me@example.co.jp": token}
+    store.release_all()
+    assert LOCK_DOC not in firestore.docs and store._held == {}
+    store.release("me@example.co.jp", token)  # 後から finally で外しても何もしない
+
+
+def test_a_lock_not_taken_is_not_remembered(firestore):
+    firestore.always_conflict = True
+    assert store.acquire("me@example.co.jp", "copy", minutes=10) is None
+    assert store._held == {}
+
+
+def test_release_all_keeps_going_after_a_failure(firestore, monkeypatch, capsys):
+    store._held.update({"a@example.co.jp": "t1", "b@example.co.jp": "t2"})
+    released = []
+
+    def release(email, token):
+        if email == "a@example.co.jp":
+            raise RuntimeError("down")
+        released.append(email)
+
+    monkeypatch.setattr(store, "release", release)
+    try:
+        store.release_all()
+    finally:
+        store._held.clear()
+    assert released == ["b@example.co.jp"]
+    assert "a@example.co.jp: 処理中の印を外せませんでした（down）" in capsys.readouterr().out
+
+
+def test_a_failed_acquire_is_not_remembered(firestore, monkeypatch):
+    def broken(self, values):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(Document, "create", broken)
+    with pytest.raises(RuntimeError):
+        store.acquire("me@example.co.jp", "copy", minutes=10)
+    assert store._held == {}
