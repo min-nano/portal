@@ -73,6 +73,7 @@ def _dry_run(email, settings, cutoff, deadline, status):
         return
     session = gmail.session(email, gmail.DELETE_SCOPES)
     by_key = common.index(gmail.scan(session, common.oldest_epoch(keyed), deadline))
+    common.report_sizes(by_key, keyed)
     planned = defaultdict(list)  # コピーのジョブと同じく、IMAP の同じメールは 1 通だけ数える
     for candidate in keyed:
         message = candidate.message

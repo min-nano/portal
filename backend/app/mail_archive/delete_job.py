@@ -76,6 +76,7 @@ def _delete(email, settings, cutoff, deadline, status):
     if keyed:
         session = gmail.session(email, gmail.DELETE_SCOPES)
         by_key = common.index(gmail.scan(session, common.oldest_epoch(keyed), deadline))
+        common.report_sizes(by_key, keyed)
 
     movable = {}
     for candidate in candidates:

@@ -613,6 +613,9 @@ def test_dry_run_counts_what_would_be_copied_and_writes_nothing(world, capsys):
     assert world.released == [EMAIL]
     out = capsys.readouterr().out
     assert f"{EMAIL}: ドライランを始めます" in out and "フォルダ「Archive」: 読み終えました" in out
+    assert "IMAP の機能: UIDPLUS（ゴミ箱へ移す方法: UID COPY と UID EXPUNGE）" in out
+    # a・b は大きさも合い、d（3 通）は Gmail に無いので数えない
+    assert "照合キーが合った 2 通のうち、大きさも合った 2 通、合わなかった 0 通" in out
 
 
 def test_dry_run_keeps_the_list_short(world, monkeypatch):
@@ -744,3 +747,40 @@ def test_progress_is_logged_while_it_runs(world, monkeypatch, capsys):
     assert "Gmail にあるもの 0 通、コピーするもの 2 通" in out
     assert "コピー: 1/2 通（取り込み 1、失敗 0、重複 0）" in out
     assert "件名" not in out
+
+
+def test_size_differences_are_logged_without_the_contents(world, monkeypatch, capsys):
+    monkeypatch.setattr(delete_job.common, "_SIZE_SAMPLES", 1)
+    a, b, c, d, e = key("a"), key("b"), key("c"), key("d"), key("e")
+    world.mailbox = FakeMailbox(
+        {
+            "Sent Messages": [mail(1, a, size=10_000), mail(2, b, size=10_000), mail(3, None)],
+            "Archive": [mail(4, c, size=10_000), mail(5, d, size=0), mail(6, e)],
+        },
+        capabilities=("IMAP4rev1", "MOVE"),
+    )
+    world.gmail_messages = [
+        in_gmail(a, size=10_000),
+        in_gmail(b, size=10_150),
+        in_gmail(b, size=50_000),  # いちばん近いほう（差 150）と比べる
+        in_gmail(c, size=20_000),
+        in_gmail(d, size=5_000),
+    ]
+    world.users = {EMAIL: {**SETTINGS, "delete": {"approved_cutoff": "2026-11-12"}}}
+    assert delete_job.run() == 0
+    out = capsys.readouterr().out
+    assert "IMAP の機能: IMAP4rev1 MOVE（ゴミ箱へ移す方法: UID MOVE）" in out
+    assert "照合キーが合った 4 通のうち、大きさも合った 2 通、合わなかった 2 通" in out
+    assert "最小 0・中央 75・最大 150 バイト、差 0 は 1 通、IMAP 側との比の最大 1.50%" in out
+    assert "大きさが合わなかったもの: フォルダ「Archive」UID 4、IMAP 10000 バイト・Gmail 20000 バイト（差 10000）" in out
+    assert "ほか 1 通" in out
+    assert "件名" not in out and "example.com" not in out
+
+
+def test_size_report_when_nothing_matches(world, capsys):
+    world.mailbox = FakeMailbox({"Sent Messages": [mail(1, key("a"))], "Archive": []})
+    world.users = {EMAIL: SETTINGS}
+    copy_job.run()
+    out = capsys.readouterr().out
+    assert "照合キーが合った 0 通のうち、大きさも合った 0 通、合わなかった 0 通" in out
+    assert "大きさの差" not in out

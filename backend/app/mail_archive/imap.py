@@ -139,6 +139,15 @@ def _check(typ: str, data, context: str):
         raise ImapError(f"IMAP の{context}に失敗しました（{detail or typ}）。")
 
 
+def trash_method(capabilities: set[str]) -> str:
+    """ゴミ箱へ移す方法（Mailbox.move_to_trash と同じ選び方。ログに出す）。"""
+    if "MOVE" in capabilities:
+        return "UID MOVE"
+    if "UIDPLUS" in capabilities:
+        return "UID COPY と UID EXPUNGE"
+    return "UID COPY と EXPUNGE（UIDPLUS が無いので、ほかに \\Deleted の印があれば移さない）"
+
+
 class Mailbox:
     def __init__(self, conn):
         self._conn = conn

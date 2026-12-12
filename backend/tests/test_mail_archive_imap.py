@@ -192,6 +192,14 @@ def test_move_without_uidplus_refuses_when_other_mails_are_marked_deleted():
     assert [c[0] for c in box._conn.calls] == ["SEARCH", "COPY", "STORE", "EXPUNGE"]
 
 
+def test_trash_method_names_the_way_move_to_trash_chooses():
+    from app.mail_archive.imap import trash_method
+
+    assert trash_method({"MOVE", "UIDPLUS"}) == "UID MOVE"
+    assert trash_method({"UIDPLUS"}) == "UID COPY と UID EXPUNGE"
+    assert trash_method({"IMAP4REV1"}).startswith("UID COPY と EXPUNGE（UIDPLUS が無い")
+
+
 def test_move_stops_when_the_copy_fails():
     box = mailbox(responses={"COPY": ("NO", [b"over quota"])})
     with pytest.raises(ImapError, match="ゴミ箱へのコピーに失敗しました（over quota）"):
