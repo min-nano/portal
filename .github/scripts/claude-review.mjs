@@ -65,7 +65,11 @@
 // 手順が Haiku / Sonnet / Opus と指定するサブエージェントで、指揮役がするのは手順の
 // 進行・結果のとりまとめ・コメントの清書だけだから。Agent ツールでモデルを指定せずに
 // 起動したサブエージェントは指揮役のモデルで動くので、手順の指定するモデルを必ず
-// 指定させる。
+// 指定させる。Sonnet の指揮役は、変更が小さいと見るとサブエージェントを起動せずに
+// 自分で差分を読んで結論を出すことがあった（手順の 4 を飛ばした「指摘なし」は、手順どおりに
+// 確かめた結果ではない）。そこで指揮役のサブエージェントの起動をフック（PreToolUse）で数え、
+// 手順の 3 と 4 の担当（Sonnet を 3 つと Opus を 2 つ）が起動されるまでは、コメントのツールが
+// 投稿を断る（launched）。モデルを指定しない起動もフックが断る。
 //
 // 再レビュー（前回の判定から head が変わったとき）では、さらに PREVIOUS_SHA（前回の判定を
 // 出したときの head）を渡し、再レビューで変える点（前回からの変更
@@ -126,6 +130,58 @@ function redact(text) {
 // この実行で付けたコメントの数（やり直してよいかの判断に使う。冒頭の注釈）。
 let posted = 0;
 
+// 手順の 3 と 4 が起動するサブエージェントのモデルごとの数と、指揮役が起動した数（冒頭の注釈）。
+// 手順の 3 は Sonnet を 1 つ、4 は Sonnet（CLAUDE.md）と Opus（バグ）を 2 つずつ起動する。
+// 手順の 5（Opus / Sonnet）の起動も数えるが、5 は 4 の指摘を確かめるもので、4 を飛ばせば
+// 起動されないので、4 を飛ばしたまま条件を満たすことはない。
+const REQUIRED_AGENTS = { sonnet: 3, opus: 2 };
+const launched = { sonnet: 0, opus: 0 };
+
+// 足りない起動の説明。足りていれば空文字列。
+function missingAgents() {
+  return Object.entries(REQUIRED_AGENTS)
+    .filter(([family, need]) => launched[family] < need)
+    .map(([family, need]) => `${need - launched[family]} more ${family}`)
+    .join(', ');
+}
+
+// 手順の 3 と 4 の担当が起動されていなければ、投稿を断る結果（冒頭の注釈）。起動されていれば null。
+function notReviewedYet() {
+  const missing = missingAgents();
+  if (!missing) return null;
+  console.log(`手順の 3 と 4 の担当が起動されていないので、コメントを断りました（${missing}）`);
+  const text =
+    'Not posted: the review has not followed the procedure. Launch the step 3 summary agent (model sonnet) and ' +
+    'the four step 4 review agents with the Agent tool (two with model sonnet for CLAUDE.md compliance, two with ' +
+    `model opus for bugs; still needed: ${missing}), then run step 5 on what they report, before posting any ` +
+    'comment. Do not review the diff yourself instead.';
+  return { content: [{ type: 'text', text }], isError: true };
+}
+
+// 指揮役のサブエージェントの起動を数える（冒頭の注釈）。モデルを指定しない起動は断る。
+async function recordAgentLaunch(input) {
+  // サブエージェントの中のツールの呼び出しには agent_id がある。指揮役の起動だけを数える。
+  if (input.agent_id) return {};
+  const model = input.tool_input?.model;
+  if (typeof model !== 'string' || !model) {
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason:
+          'Set the `model` parameter to the model the procedure names for this agent (haiku, sonnet or opus), ' +
+          'then launch it again.',
+      },
+    };
+  }
+  // 別名（sonnet）と完全な ID（claude-sonnet-…）のどちらも受け付ける。
+  for (const family of Object.keys(launched)) {
+    if (model.toLowerCase().includes(family)) launched[family]++;
+  }
+  console.log(`${model} のサブエージェントを起動しました`);
+  return {};
+}
+
 // --- GitHub の OIDC トークン ---------------------------------------------------
 
 async function fetchIdentityToken() {
@@ -176,6 +232,8 @@ const createInlineComment = tool(
     if (confirmed === false) {
       return { content: [{ type: 'text', text: 'Not posted (confirmed=false).' }] };
     }
+    const refused = notReviewedYet();
+    if (refused) return refused;
     try {
       if (!line) throw new Error("'line' is required (the end line for multi-line comments)");
       const params = { body: redact(body), path, side, commit_id: commit_id ?? headSha, line };
@@ -198,6 +256,8 @@ const createSummaryComment = tool(
   'Post the summary comment of the review on the pull request (instead of `gh pr comment`)',
   { body: z.string().describe('The comment text (markdown)') },
   async ({ body }) => {
+    const refused = notReviewedYet();
+    if (refused) return refused;
     try {
       await github('POST', `/issues/${prNumber}/comments`, { body: redact(body) });
       posted++;
@@ -269,11 +329,15 @@ async function procedure() {
   return command.replace(/^---\n[\s\S]*?\n---\n/, '').trim();
 }
 
-// 指揮役を Sonnet で動かすので、サブエージェントのモデルを手順の指定どおりに指定させる（冒頭の注釈）。
+// 指揮役を Sonnet で動かすので、サブエージェントのモデルを手順の指定どおりに指定させ、
+// サブエージェントを起動する段を飛ばさせない（冒頭の注釈）。
 const ORCHESTRATION =
   'You are the orchestrator and run on a smaller model than some of the subagents need. Launch every subagent ' +
   "with the Agent tool's `model` parameter set to the model the procedure names for it (haiku, sonnet or opus). " +
-  'Never leave it unset: a subagent launched without it runs on your model instead of the one the procedure names.';
+  'Never leave it unset: a subagent launched without it runs on your model instead of the one the procedure ' +
+  'names. Run steps 3, 4 and 5 with subagents as the procedure says, however small or obviously correct the ' +
+  'change looks: do not read the diff and decide on the findings yourself instead. The comment tools refuse to ' +
+  'post until the step 3 agent (sonnet) and the four step 4 agents (two sonnet, two opus) have been launched.';
 
 // PR の説明を囲む区切り。説明の中に終わりの区切りがあっても囲みを抜けないよう、説明からは外す。
 const DESCRIPTION_BEGIN = '----- BEGIN PULL REQUEST DESCRIPTION -----';
@@ -490,6 +554,7 @@ async function run(env) {
           'Glob(//dev/**)',
           'Bash',
         ],
+        hooks: { PreToolUse: [{ matcher: 'Agent|Task', hooks: [recordAgentLaunch] }] },
         permissionMode: 'dontAsk',
         // 読み取りを許す範囲（./**）の起点。
         cwd: process.cwd(),
@@ -534,6 +599,7 @@ if (outOfCredit && !oauthToken) {
   console.log('API のクレジットが足りないので、OAuth トークンでやり直します。');
   const env = { ...baseEnv, CLAUDE_CODE_OAUTH_TOKEN: oauthToken };
   for (const name of WIF_VARIABLES) delete env[name];
+  for (const family of Object.keys(launched)) launched[family] = 0;
   ({ ok } = await run(env));
 }
 process.exit(ok ? 0 : 1);
