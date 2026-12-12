@@ -60,11 +60,10 @@ IMAP サーバー  ／  Gmail（本人になりかわって、domain-wide delega
 
 ジョブは毎日動き、前回のコピーから 1 か月たった利用者だけを処理します（初回は設定の保存の翌日）。
 
-1. Gmail のメールをすべて `messages.list(includeSpamTrash=true)` で列挙し、それぞれの `Message-ID` を `messages.get(format=metadata, metadataHeaders=Message-ID)`
-   （バッチ要求でまとめる）で集める
-2. 設定したフォルダごとに読み取り専用（`EXAMINE`）で開き、`UID SEARCH BEFORE <今日 − 30 日>` で古いメールの UID を取る
-3. それらの `Message-ID` と大きさを `UID FETCH (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)] RFC822.SIZE FLAGS)` で取り、
-   1 の集まりに無いものだけを `BODY.PEEK[]` で取る（`PEEK` なので既読の印は変わらない）
+1. 設定したフォルダごとに読み取り専用（`EXAMINE`）で開き、`UID SEARCH BEFORE <今日 − 30 日>` で古いメールの UID を取る
+2. それらの `Message-ID`・`Date`・大きさを `UID FETCH (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE)] RFC822.SIZE FLAGS)` で取る
+3. Gmail のメールを新しいほうから、**IMAP のいちばん古い候補の日付まで**読んで `Message-ID` を集め（下記）、
+   その中に無いものだけを `BODY.PEEK[]` で取る（`PEEK` なので既読の印は変わらない）
 4. Gmail の `users.messages.insert` に元のメール（RFC 822）をそのまま渡す
    * `internalDateSource=dateHeader`（Gmail での日付をメールの `Date` にする）
    * ラベル: 送信済みのフォルダは `SENT`、アーカイブは付けない
@@ -81,7 +80,7 @@ Gmail API の利用者ごとの上限は insert で毎秒 10 通程度）。
 ### 「まだ Gmail に無いもの」の判定
 
 **Gmail の中だけで判定します**（Firestore に取り込んだメールの一覧は持たない。メールが増えても膨らまない）。
-Gmail のメールすべての `Message-ID` を集め、IMAP のメールの `Message-ID` と突き合わせます。
+Gmail のメールの `Message-ID` を集め（範囲は下記の「日付で読む範囲を絞る」）、IMAP のメールの `Message-ID` と突き合わせます。
 
 Gmail を `rfc822msgid:` で検索する方法は採りません。検索（`q`）は `gmail.metadata` では使えず、
 `gmail.readonly`（**全社員の全メールの本文を読める**スコープ）が要るためです。一覧とヘッダーの読み出しは
@@ -94,10 +93,25 @@ Gmail のメールのほとんどが取り込んだものになり、絞る意�
 * **`Message-ID` の無いメールは突き合わせられないので取り込まず**、画面で知らせる（まれ）
 * IMAP の中に同じ `Message-ID` のメールが複数あれば、1 通だけ取り込む
 
-代わりに、**ジョブのたびに Gmail の全メールのヘッダーを読みます**。`messages.get` は 1 通 5 単位で、Gmail API の
-利用者ごとの上限（毎秒 250 単位）では 10 万通でおよそ 30 分かかります。月に 1 度のジョブなので受け入れます
-（IMAP 側に対象のメールが 1 通も無ければ読まない）。前回の続きから差分だけを読む History API は、前回までの
-`Message-ID` の一覧をどこかに持つ必要があり、結局台帳を持つのと同じになるので使いません。
+### 日付で読む範囲を絞る
+
+Gmail の全メールは読みません。**IMAP の候補のうち、いちばん古いメールの日付まで**を読みます。
+
+* insert では Gmail での日付（`internalDate`）をメールの `Date` にする（`internalDateSource=dateHeader`）ので、
+  取り込んだメールは、IMAP で見えるメールと同じ日付の位置に並ぶ。候補のいちばん古い `Date` まで読めば、
+  候補が Gmail にあるなら必ずその範囲に入る
+* `messages.list` は新しいものから順に返し、`messages.get(format=metadata)` で `internalDate` と
+  `Message-ID` が取れる。`gmail.metadata` では検索（`after:`）が使えないので、新しいほうからページをめくり、
+  **1 ページすべてがいちばん古い候補の日付より 2 日以上古くなったら止める**（並び順は API の文書で約束されて
+  いないので、1 通古いものが混じっただけでは止めない。2 日はタイムゾーンと `Date` の読み方の違いの余裕）
+* ふだんは、IMAP に残っているのは前回の削除の後の 1〜2 か月分なので、読むのも Gmail の直近 2 か月分程度で済む。
+  初回だけは IMAP に年単位のメールがあるので、Gmail のほぼ全部を読む（それでも取り込む前の Gmail なので少ない）
+* **`Date` を読めない IMAP のメール**は、Gmail では insert した時刻の位置に並び、日付で範囲を決められない。
+  1 通でもあればその回は Gmail を全部読む（まれ。`messages.get` は 1 通 5 単位で、利用者ごとの上限
+  毎秒 250 単位では 10 万通でおよそ 30 分）
+
+前回の続きから差分だけを読む History API は、前回までの `Message-ID` の一覧をどこかに持つ必要があり、
+台帳を持つのと同じになるので使いません。
 
 ## 削除
 
@@ -105,7 +119,7 @@ Gmail のメールのほとんどが取り込んだものになり、絞る意�
 承認は「前回のコピーで対象にした日付（今日 − 30 日）より前のメール」に対して行い、Firestore には
 承認した日付の境目だけを残します。承認の後にコピーしたものは含みません。
 
-削除のたびに、コピーと同じく Gmail のメールを列挙して `Message-ID` とラベルを集め、
+削除のたびに、コピーと同じく Gmail のメールを（同じく日付で範囲を絞って）読んで `Message-ID` とラベルを集め、
 IMAP のメール 1 通ごとに次を**すべて**確かめてから消します。どれかが合わなければ消さずに飛ばし、画面で知らせます。
 
 1. Gmail: 同じ `Message-ID` のメールがあり、`TRASH` と `SPAM` のラベルが無いこと
