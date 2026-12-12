@@ -5,6 +5,7 @@
 
 import base64
 import json
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -101,7 +102,7 @@ def test_sleep_waits(monkeypatch):
     assert slept == [3]
 
 
-def test_scan_reads_newest_first_and_stops_after_a_page_older_than_the_oldest():
+def test_scan_reads_newest_first_and_stops_after_a_page_older_than_the_oldest(capsys):
     day = 24 * 60 * 60 * 1000
     oldest = 1_000_000  # 秒
     session = FakeSession(
@@ -125,9 +126,15 @@ def test_scan_reads_newest_first_and_stops_after_a_page_older_than_the_oldest():
     assert [c[2]["params"].get("pageToken") for c in lists] == [None, "p2"]
     assert lists[0][2]["params"]["includeSpamTrash"] == "true"
     assert session.calls[1][2]["params"]["metadataHeaders"] == list(matching.HEADERS)
+    out = capsys.readouterr().out.splitlines()  # 進み具合（ページごと。どこまで遡ったか）
+    assert out == [
+        "  Gmail: 新しい順に 1970-01-10 ごろまで読みます",
+        "  Gmail: 2 通を確かめました（1970-01-13 まで）",
+        "  Gmail: 3 通を確かめました（1970-01-09 まで）",
+    ]
 
 
-def test_scan_reads_everything_when_the_oldest_is_unknown():
+def test_scan_reads_everything_when_the_oldest_is_unknown(capsys):
     session = FakeSession(
         {
             ("GET", "/messages"): [
@@ -138,9 +145,10 @@ def test_scan_reads_everything_when_the_oldest_is_unknown():
         }
     )
     assert [m.id for m in gmail.scan(session, None)] == ["1"]
+    assert "Gmail: 全部を新しい順に読みます" in capsys.readouterr().out
 
 
-def test_scan_keeps_going_past_pages_without_keys():
+def test_scan_keeps_going_past_pages_without_keys(capsys):
     session = FakeSession(
         {
             ("GET", "/messages"): [
@@ -151,6 +159,7 @@ def test_scan_keeps_going_past_pages_without_keys():
         }
     )
     assert gmail.scan(session, 10**9) == []
+    assert "  Gmail: 1 通を確かめました\n" in capsys.readouterr().out  # 照合キーが無ければ日付は出さない
 
 
 def test_scan_stops_at_the_deadline(monkeypatch):
@@ -659,3 +668,71 @@ def test_a_failed_acquire_is_not_remembered(firestore, monkeypatch):
     with pytest.raises(RuntimeError):
         store.acquire("me@example.co.jp", "copy", minutes=10)
     assert store._held == {}
+
+
+def test_pacer_spaces_out_the_starts(monkeypatch):
+    now = [100.0]
+    slept = []
+    monkeypatch.setattr(gmail.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(gmail, "_sleep", slept.append)
+    pacer = gmail._Pacer(4)
+    pacer.wait()
+    pacer.wait()
+    pacer.wait()
+    assert slept == [0.25, 0.5]  # 毎秒 4 回まで（2 回目は 0.25 秒後、3 回目は 0.5 秒後に始める）
+    now[0] = 200.0
+    pacer.wait()  # 間が空いていれば待たない
+    assert slept == [0.25, 0.5]
+
+
+def test_a_failure_in_a_page_stops_the_rest_of_it(monkeypatch):
+    import threading
+
+    started = []
+    release = threading.Event()
+
+    def message(session, message_id):
+        started.append(message_id)
+        if message_id == "2":
+            raise gmail.GmailError("down")
+        release.wait(5)  # 1 本目（先に並んだもの）は、失敗が返ってくるまで動いたまま
+
+    monkeypatch.setattr(gmail, "_message", message)
+    monkeypatch.setattr(gmail, "_WORKERS", 2)
+    with pytest.raises(gmail.GmailError):
+        gmail._read_page("session", [str(i) for i in range(1, 50)], gmail._Pacer(10**6))
+    release.set()
+    assert len(started) <= 3  # 残りは取りやめる（49 通を読み切るまで待たない）
+
+
+def test_a_page_keeps_the_order(monkeypatch):
+    def message(session, message_id):
+        time.sleep(0.01 * (5 - int(message_id)))  # 後のほうが先に終わる
+        return message_id
+
+    monkeypatch.setattr(gmail, "_message", message)
+    assert gmail._read_page("session", ["1", "2", "3", "4"], gmail._Pacer(10**6)) == ["1", "2", "3", "4"]
+
+
+class _Creds:
+    def __init__(self, expiry):
+        self.expiry = expiry
+        self.refreshed = 0
+
+    def refresh(self, request):
+        self.refreshed += 1
+
+
+class _CredSession:
+    def __init__(self, expiry):
+        self.credentials = _Creds(expiry)
+
+
+def test_the_token_is_refreshed_before_reading_in_parallel_only_when_it_runs_short():
+    soon = _CredSession(datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=5))
+    later = _CredSession(datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=50))
+    unknown = _CredSession(None)
+    for session in (soon, later, unknown):
+        gmail._refresh_if_needed(session)
+    assert (soon.credentials.refreshed, later.credentials.refreshed, unknown.credentials.refreshed) == (1, 0, 1)
+    gmail._refresh_if_needed("no-credentials")  # 偽物のセッションには何もしない

@@ -18,11 +18,13 @@ import email.policy
 import email.utils
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, timedelta, timezone
 from email.header import decode_header, make_header
 
 # 照合に使うヘッダー。IMAP の FETCH と Gmail の metadataHeaders の両方に渡す。
 HEADERS = ("Message-ID", "Date", "From", "Subject")
+
+TOKYO = timezone(timedelta(hours=9))  # 画面とログの日付。夏時間は無いので固定でよい（tzdata に頼らない）
 
 # 大きさのずれの許容幅。IMAP の RFC822.SIZE は正確なバイト数、Gmail の sizeEstimate は
 # 見積もり。実際に取り込んだメールで測って決め直す（docs/tools/imap-gmail-archive.md）。

@@ -30,6 +30,9 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+_PROGRESS_EVERY = 100  # 何通ごとに進み具合をログに出すか
+
+
 def is_due(settings: dict, now: datetime) -> bool:
     if not settings.get("password_set") or not settings.get("folders"):
         return False
@@ -100,6 +103,7 @@ def _copy(email, settings, cutoff, deadline, status):
     by_key = common.index(gmail.scan(session, common.oldest_epoch(keyed), deadline))
     pending = [c for c in keyed if common.find(by_key, c.message, include_trashed=True) is None]
     status["already"] += len(keyed) - len(pending)
+    print(f"  Gmail にあるもの {status['already']} 通、コピーするもの {len(pending)} 通")
     if not pending:
         return
     mailbox = imap.connect(settings["host"], settings["username"], password)
@@ -113,10 +117,20 @@ def _insert(mailbox, session, pending, validity, deadline, status):
     inserted = defaultdict(list)  # 照合キー -> この回に取り込んだメールの大きさ
     opened = None
     renumbered = set()  # つなぎ直した後に UID が振り直されていたフォルダ
-    for candidate in pending:
+    start = (status["copied"], status["failed"], status["already"])
+
+    def progress(done):
+        copied, failed, already = (status[k] - s for k, s in zip(("copied", "failed", "already"), start))
+        print(f"  コピー: {done}/{len(pending)} 通（取り込み {copied}、失敗 {failed}、重複 {already}）")
+
+    for done, candidate in enumerate(pending):
         if time.monotonic() > deadline:
             status["incomplete"] = True
+            progress(done)
+            print("  1 回の実行の時間を使い切ったので、残りは次の回にコピーします")
             return
+        if done and done % _PROGRESS_EVERY == 0:
+            progress(done)
         message = candidate.message
         # IMAP に同じメールが 2 通あれば（同じフォルダの重複など）、1 通だけ取り込む。
         # 照合キーが同じでも大きさが違えば別のメールとして取り込む（common.find と同じ規則）。
@@ -142,6 +156,7 @@ def _insert(mailbox, session, pending, validity, deadline, status):
             continue
         inserted[message.key].append(message.size)
         status["copied"] += 1
+    progress(len(pending))
 
 
 def _note(status: dict, issue: dict):
@@ -163,6 +178,7 @@ def run() -> int:
         if not token:
             print(f"{email}: ほかの実行が処理中なので飛ばします")
             continue
+        print(f"{email}: コピーを始めます")
         try:
             # 一覧を読んだ後に設定が変わった・消された場合に備え、印を取ってから読み直す。
             settings = store.get(email)

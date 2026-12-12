@@ -113,6 +113,7 @@ def _run_once(deadline: float) -> bool:
         if not token:
             print(f"{email}: ほかの実行が処理中なので飛ばします（依頼は残します）")
             continue
+        print(f"{email}: ドライランを始めます")
         try:
             settings = store.get(email)  # 印を取ってから読み直す
             if not pending(settings):
