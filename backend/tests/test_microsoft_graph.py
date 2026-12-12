@@ -142,7 +142,19 @@ def test_app_token_failure_points_to_the_app_registration(http, resp, detail):
 # --- 会議 ---------------------------------------------------------------------
 
 EVENT = dict(subject="件名", body="本文", start="2026-12-24T10:00:00", end="2026-12-24T11:00:00")
-OLD_LINK = "https://teams.microsoft.com/l/meetup-join/19%3ameeting/0?context=%7b%7d"
+OID = "dc17674c-81d9-4adb-bfb2-8f6a442e4622"
+# 予定が返す古い形の会議リンク。context に主催者のオブジェクト ID（Oid）が入っている。
+OLD_LINK = (
+    "https://teams.microsoft.com/l/meetup-join/19%3ameeting/0"
+    f"?context=%7b%22Tid%22%3a%22t%22%2c%22Oid%22%3a%22{OID}%22%7d"
+)
+ONLINE = f"https://graph.microsoft.com/v1.0/users/{OID}/onlineMeetings"
+# オンライン会議の API が返す会議（自動レコーディングはまだ入っていない）。
+ONLINE_MEETING = {
+    "id": "MSo/1",
+    "recordAutomatically": False,
+    "joinMeetingIdSettings": {"joinMeetingId": "987654321098", "passcode": "Pq9"},
+}
 MEET = "https://teams.microsoft.com/meet/123456789012345?p=AbCdEfGh&amp;x=1"
 # Teams が予定の本文に書き込む案内（形は実物に合わせ、値は架空）。
 INVITE_HTML = (
@@ -163,20 +175,24 @@ def test_meeting_is_created_without_attendees_in_the_users_calendar(http):
                 "onlineMeeting": {"joinUrl": OLD_LINK},
                 "body": {"contentType": "text", "content": "本文"},
             },
-        )
+        ),
+        Resp(200, {"value": [ONLINE_MEETING]}),
+        Resp(200, {**ONLINE_MEETING, "recordAutomatically": True}),
     ]
 
     meeting = mg.create_teams_meeting("tok", "taro@example.com", transaction_id="tx", **EVENT)
 
-    # 会議 ID とパスコードは、Teams が後から本文に書き込む（画面が読み直す）。
+    # 会議 ID とパスコードは、オンライン会議から読む（本文の案内を待たない）。
     assert meeting == {
         "eventId": "ev/1",
         "joinUrl": OLD_LINK,
         "webLink": "https://outlook/ev",
-        "meetingId": "",
-        "passcode": "",
+        "meetingId": "987654321098",
+        "passcode": "Pq9",
+        "recordAutomatically": True,
+        "recordingError": "",
     }
-    [(method, url, body, headers)] = http["calls"]
+    (method, url, body, headers), find, record = http["calls"]
     assert (method, url) == ("POST", "https://graph.microsoft.com/v1.0/users/taro@example.com/events")
     assert headers == {"Authorization": "Bearer tok"}
     assert body == {
@@ -189,6 +205,119 @@ def test_meeting_is_created_without_attendees_in_the_users_calendar(http):
         "transactionId": "tx",
     }
     assert "attendees" not in body
+    # 会議リンクの主催者（本人）のオンライン会議を、会議リンクで探して自動レコーディングを入れる。
+    assert find[:3] == (
+        "GET",
+        f"{ONLINE}?$filter=JoinWebUrl%20eq%20%27"
+        + mg.quote(OLD_LINK, safe="")
+        + "%27",
+        None,
+    )
+    assert record[:3] == ("PATCH", f"{ONLINE}/MSo%2F1", {"recordAutomatically": True})
+
+
+def _online_setup(http, *responses, link=OLD_LINK):
+    http["responses"] = [Resp(201, {"id": "ev", "onlineMeeting": {"joinUrl": link}}), *responses]
+    meeting = mg.create_teams_meeting("tok", "taro@example.com", **EVENT)
+    return meeting, http["calls"][1:]
+
+
+def test_recording_already_on_is_left_alone(http):
+    meeting, calls = _online_setup(
+        http, Resp(200, {"value": [{**ONLINE_MEETING, "recordAutomatically": True}]})
+    )
+    assert len(calls) == 1
+    assert (meeting["recordAutomatically"], meeting["meetingId"]) == (True, "987654321098")
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://teams.microsoft.com/l/meetup-join/x/0",
+        "https://teams.microsoft.com/l/meetup-join/x/0?context=%7bnot-json",
+        "https://teams.microsoft.com/l/meetup-join/x/0?context=1",
+        "https://teams.microsoft.com/l/meetup-join/x/0?context=%7b%22Oid%22%3a%22..%2fx%22%7d",
+    ],
+)
+def test_meeting_without_an_organizer_id_is_not_looked_up(http, link):
+    # オンライン会議の API はオブジェクト ID で指す。分からなければ探さない。
+    meeting, calls = _online_setup(http, link=link)
+    assert calls == []
+    assert meeting["recordingError"] == "会議リンクから主催者が分かりません"
+
+
+def test_online_meeting_is_looked_up_again_until_it_appears(http):
+    meeting, calls = _online_setup(
+        http,
+        Resp(404, {"error": {"code": "NotFound", "message": "not yet"}}),
+        Resp(200, {"value": []}),
+        Resp(200, {"value": [ONLINE_MEETING]}),
+        Resp(200, {}),
+    )
+    assert [c[0] for c in calls] == ["GET", "GET", "GET", "PATCH"]
+    assert meeting["recordAutomatically"] is True
+
+
+@pytest.mark.parametrize(
+    ("responses", "ids", "error"),
+    [
+        # 権限が無い（Entra ID の権限か、Teams のアプリケーション アクセス ポリシーが無い）。
+        (
+            [Resp(403, {"error": {"code": "Forbidden", "message": "No application access policy"}})],
+            ("", ""),
+            "アプリケーション アクセス ポリシー",
+        ),
+        ([Resp(200, {"value": []})] * 5, ("", ""), "オンライン会議が見つかりません"),
+        (
+            [Resp(404, {"error": {"code": "NotFound", "message": "gone"}})] * 5,
+            ("", ""),
+            "オンライン会議が見つかりません（HTTP 404: gone）",
+        ),
+        ([Resp(200, {"value": [{"recordAutomatically": False}]})], ("", ""), "ID がありません"),
+        # 会議は見つかったが、更新できなかった（会議 ID とパスコードは使える）。
+        (
+            [Resp(200, {"value": [ONLINE_MEETING]}), Resp(400, {"error": {"code": "BadRequest", "message": "bad"}})],
+            ("987654321098", "Pq9"),
+            "HTTP 400: bad",
+        ),
+        (
+            [Resp(200, {"value": [{"id": "m"}]}), Resp(500, {"error": {"code": "Boom"}})],
+            ("", ""),
+            "HTTP 500: Boom",
+        ),
+        ([Resp(200, {"value": [{"id": "m"}]}), Resp(502, text="x")], ("", ""), "HTTP 502"),
+    ],
+)
+def test_recording_failures_keep_the_meeting(http, responses, ids, error):
+    meeting, _calls = _online_setup(http, *responses)
+    assert (meeting["meetingId"], meeting["passcode"]) == ids
+    assert meeting["recordAutomatically"] is False
+    assert error in meeting["recordingError"]
+    assert meeting["joinUrl"] == OLD_LINK
+
+
+def test_refused_online_meetings_keep_the_token(http):
+    # アクセス ポリシーがまだ無い間の 403 で、予定表に効いているトークンを捨てない。
+    http["responses"] = [
+        Resp(body={"access_token": "t1", "expires_in": 3599}),
+        Resp(201, {"id": "ev", "onlineMeeting": {"joinUrl": OLD_LINK}}),
+        Resp(403, {"error": {"code": "Forbidden"}}),
+    ]
+    token = mg.app_token("client", "tenant")
+    meeting = mg.create_teams_meeting(token, "taro@example.com", **EVENT)
+    assert "HTTP 403: Forbidden" in meeting["recordingError"]
+    assert mg.app_token("client", "tenant") == "t1"
+
+
+def test_recording_network_failure_keeps_the_meeting(http, monkeypatch):
+    def request(method, url, headers, json, timeout):
+        if method == "POST":
+            return Resp(201, {"id": "ev", "onlineMeeting": {"joinUrl": OLD_LINK}})
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(mg.requests, "request", request)
+    meeting = mg.create_teams_meeting("tok", "taro@example.com", **EVENT)
+    assert meeting["recordingError"] == "Microsoft との通信が切れました"
 
 
 def test_meeting_link_is_read_again_until_it_appears(http):
@@ -196,6 +325,8 @@ def test_meeting_link_is_read_again_until_it_appears(http):
         Resp(201, {"id": "ev/1", "onlineMeeting": None}),
         Resp(200, {}),
         Resp(200, {"onlineMeeting": {"joinUrl": OLD_LINK}, "body": {"content": INVITE_HTML}}),
+        Resp(200, {"value": [ONLINE_MEETING]}),
+        Resp(200, {}),
     ]
 
     meeting = mg.create_teams_meeting("tok", "taro@example.com", **EVENT)
@@ -207,7 +338,12 @@ def test_meeting_link_is_read_again_until_it_appears(http):
         "webLink": "",
         "meetingId": "123456789012345",
         "passcode": "Xy7pQ2wE",
+        "recordAutomatically": True,
+        "recordingError": "",
     }
+    # オンライン会議は、本文の新しい形ではなく、予定の会議リンク（古い形）で探す。
+    assert http["calls"][3][1].startswith(f"{ONLINE}?$filter=")
+    assert mg.quote(OLD_LINK, safe="") in http["calls"][3][1]
     assert "transactionId" not in http["calls"][0][2]
     assert http["calls"][1][1] == (
         "https://graph.microsoft.com/v1.0/users/taro@example.com/events/ev%2F1"

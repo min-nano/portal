@@ -203,7 +203,7 @@ backend/                      # Cloud Run サービス (FastAPI)
   app/clerk_auth.py           # Clerk JWT 検証
   app/google_drive.py         # 代理トークン・Drive API
   app/doc_text.py             # Google ドキュメントの HTML 書き出しを、段落ごとに 1 行のテキストに
-  app/microsoft_graph.py      # Microsoft Graph（アプリの権限。Google の ID トークンでシークレットなしにトークンを得る）
+  app/microsoft_graph.py      # Microsoft Graph（アプリの権限。Google の ID トークンでシークレットなしにトークンを得る。予定と、オンライン会議の自動レコーディング）
   app/google_docs.py          # Docs API（雛形のプレースホルダー置換）
   app/settings_store.py       # 共有設定（Firestore）
   app/site_settings.py        # ポータルの名前とロゴ（/api/site。ロゴの確かめと base64 での保存）

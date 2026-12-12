@@ -7,6 +7,14 @@
 
 export class TeamsError extends Error {}
 
+/**
+ * 新しい形の短い会議リンク（https://teams.microsoft.com/meet/<会議ID>?p=…）か。
+ * Graph が予定に付けるのは古い長い形で、短い形は Teams が後から予定の本文に書き込む。
+ */
+export function isShortJoinUrl(url) {
+  return /^https:\/\/teams\.microsoft\.com\/meet\/\d+(?:[?#]|$)/.test(url || '');
+}
+
 /** 日付と時刻と長さ（分）から、予定の開始・終了（時間帯なしの日時）を作る。 */
 export function eventTimes(date, time, minutes) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');

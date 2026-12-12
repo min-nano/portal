@@ -116,7 +116,7 @@ beforeEach(async () => {
   );
   mocks.pickFile = vi.fn(async () => ({ id: 'doc-1', name: '新しい雛形' }));
   mocks.createMeeting = vi.fn(async () => ({
-    joinUrl: 'https://teams.example/join',
+    joinUrl: 'https://teams.microsoft.com/meet/123456789012?p=x',
     meetingId: '123456789012',
     passcode: 'pw',
   }));
@@ -450,7 +450,7 @@ describe('Teams 会議', () => {
       end: '2026-12-04T11:00:00',
     });
     expect(event.transactionId).toMatch(/^[0-9a-f-]{36}$/);
-    expect($('joinUrl').value).toBe('https://teams.example/join');
+    expect($('joinUrl').value).toBe('https://teams.microsoft.com/meet/123456789012?p=x');
     expect($('meetingId').value).toBe('123456789012');
     expect($('teamsStatus').textContent).toBe('あなたの予定表に Teams 会議を作りました。');
     expect($('body').value).toContain('ID 123 456 789 012 / pw');
@@ -465,7 +465,7 @@ describe('Teams 会議', () => {
       (eventId, meetingId = '') =>
       async () => ({
         eventId,
-        joinUrl: meetingId ? `https://j/${eventId}` : OLD,
+        joinUrl: meetingId ? `https://teams.microsoft.com/meet/${meetingId}` : OLD,
         meetingId,
         passcode: meetingId && 'z',
       });
@@ -516,6 +516,80 @@ describe('Teams 会議', () => {
       );
       await tick(60000);
       expect(reads).toHaveLength(2);
+    });
+
+    it('自動レコーディングの結果を、知らせの後ろに付ける', async () => {
+      mocks.createMeeting = vi.fn(async () => ({
+        ...(await created('ev/1')()),
+        recordAutomatically: true,
+      }));
+      answers.reads = [written];
+      $('teamsBtn').click();
+      await tick();
+      expect($('teamsStatus').textContent).toMatch(/待っています（1〜2 分）…自動レコーディングを入れました。$/);
+      await tick(10000);
+      expect($('teamsStatus').textContent).toBe(
+        'あなたの予定表に Teams 会議を作り、会議 ID とパスコードを入れました。自動レコーディングを入れました。'
+      );
+    });
+
+    it('自動レコーディングを入れられなければ、理由と、手で入れることを知らせる', async () => {
+      mocks.createMeeting = vi.fn(async () => ({
+        ...(await created('ev/1', '9')()),
+        recordAutomatically: false,
+        recordingError: '権限がありません',
+      }));
+      $('teamsBtn').click();
+      await tick();
+      expect($('teamsStatus').textContent).toBe(
+        'あなたの予定表に Teams 会議を作りました。自動レコーディングは入れられなかったので、Teams の会議オプションで入れてください（権限がありません）。'
+      );
+      // 別のページを読んだら、知らせも消す。
+      vi.useRealTimers();
+      await choosePage(FIXTURE);
+      expect($('teamsStatus').textContent).toBe('');
+    });
+
+    describe('会議 ID とパスコードがもう入っていて、リンクが長い形なら、短いリンクだけを待つ', () => {
+      beforeEach(() => {
+        mocks.createMeeting = vi.fn(async () => ({
+          eventId: 'ev/1',
+          joinUrl: OLD,
+          meetingId: '123456789012345',
+          passcode: 'Xy7pQ2wE',
+          recordAutomatically: true,
+        }));
+      });
+      const done = 'あなたの予定表に Teams 会議を作りました。自動レコーディングを入れました。';
+
+      it('書き込まれたら、リンクだけ短い形にする（知らせは変えない）', async () => {
+        answers.reads = [notYet, written];
+        $('teamsBtn').click();
+        await tick();
+        expect($('meetingId').value).toBe('123456789012345');
+        expect($('teamsStatus').textContent).toBe(done);
+        await tick(20000);
+        expect(reads).toHaveLength(2);
+        expect($('joinUrl').value).toBe(MEET);
+        expect($('body').value).toContain(MEET);
+        expect($('teamsStatus').textContent).toBe(done);
+      });
+
+      it('読めなくても、書き込まれなくても、知らせない', async () => {
+        answers.reads = [new Error('通信が切れました。')];
+        $('teamsBtn').click();
+        await tick();
+        await tick(10000);
+        expect($('teamsStatus').textContent).toBe(done);
+        answers.reads = Array.from({ length: 30 }, () => notYet);
+        vi.spyOn(window, 'confirm').mockReturnValue(true);
+        $('teamsBtn').click();
+        await tick();
+        await tick(30 * 10000);
+        expect(reads).toHaveLength(31);
+        expect($('joinUrl').value).toBe(OLD);
+        expect($('teamsStatus').textContent).toBe(done);
+      });
     });
 
     it('利用者が書き換えた欄は上書きしない', async () => {
