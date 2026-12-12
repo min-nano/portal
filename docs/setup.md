@@ -222,6 +222,8 @@ gcloud run deploy portal-api \
 | `SETTINGS_CHANNEL_PATH` | 共有設定を置くチャンネルの Firestore ドキュメントパス。**未設定だと development チャンネルを指す**（「共有設定（Firestore）」参照） | `static-channels/production` 固定（環境の別はワークフローが決めるので変数にしない） |
 | `FIRESTORE_DATABASE` | （任意）共有設定の Firestore データベース名。既定 `(default)` | 同名のリポジトリ変数。未設定なら渡さない |
 | `CORS_ALLOWED_ORIGINS` | （任意）CORS 許可オリジン。既定 `http://localhost:5173` | 渡さない（Hosting のリライトで同一オリジンになるため本番では不要。ローカル開発用） |
+| `MAIL_ARCHIVE_DELETE_JOB` | （任意）[メールの取り込み](tools/imap-gmail-archive.md)の削除のジョブのリソース名（`projects/…/locations/…/jobs/mail-archive-delete`）。承認ボタンがこれを起動する。未設定なら承認ボタンは使えない | `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL` の両方が置かれていれば組み立てて渡す |
+| `MAIL_ARCHIVE_DRY_RUN_JOB` | （任意）[メールの取り込み](tools/imap-gmail-archive.md)のドライランのジョブのリソース名。ドライランのボタンがこれを起動する。未設定ならボタンは使えない | `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL` の両方が置かれていれば組み立てて渡す |
 
 `CLERK_ISSUER` と `CLERK_AUTHORIZED_PARTIES` に専用の変数を作らないのは、**同じ事実を 2 か所に書かない** ためです。issuer は Publishable Key から一意に決まり（`pk_<live|test>_<base64>` をデコードすると Frontend API のホスト名になる。`.github/scripts/clerk-issuer.sh`）、許可オリジンはフロントエンドが配信されるホスト名そのものです。プレフィックス（`pk_live_` / `pk_test_`）が期待と違えば、デプロイはエラーで止まります — 本番が開発インスタンスのトークンを受け付けたり、プレビューが本番インスタンスを向いたりしないように。
 
@@ -291,6 +293,7 @@ Hosting は `https://<サイトID>.firebaseapp.com` でも同じアプリを配�
 | `CLERK_PUBLISHABLE_KEY_TEST` | Clerk Publishable Key（**開発インスタンス** `pk_test_...`）。プレビュービルドに埋め込み、プレビュー用バックエンドの `CLERK_ISSUER` もここから導出する | プレビュー |
 | `CANONICAL_HOST` | 本番のカスタムドメイン（例 `portal.example.com`）。`.web.app` へのアクセスをここへリダイレクトし、許可オリジンにも加える。未設定ならどちらも行わない | 本番 |
 | `FIRESTORE_DATABASE` | （任意）共有設定の Firestore データベース名。未設定なら既定の `(default)` | 本番 |
+| `MAIL_ARCHIVE_COPY_SA_EMAIL` / `MAIL_ARCHIVE_DELETE_SA_EMAIL` | （任意）メールの取り込みのコピー・削除のジョブの SA。両方置いたときだけジョブを作る（「11. IMAP メール取り込みツール」） | 本番 |
 | `ANTHROPIC_FEDERATION_RULE_ID` / `ANTHROPIC_ORGANIZATION_ID` / `ANTHROPIC_SERVICE_ACCOUNT_ID` / `ANTHROPIC_WORKSPACE_ID` | PR エージェント（Claude）の WIF。値と作り方は[pr-review.md](pr-review.md) | PR エージェント |
 
 `CLERK_ISSUER` と `CLERK_AUTHORIZED_PARTIES` に対応する変数が無いのは、他の変数から導出しているためです（「ランタイム環境変数の出どころ」参照）。
@@ -415,3 +418,121 @@ PR クローズ時は `preview-cleanup.yml` が、チャンネル・Cloud Run �
 ## 10. Claude による PR レビュー（任意）
 
 PR のレビューを Claude に任せる場合の設定は [pr-review.md](pr-review.md) にあります。
+
+## 11. IMAP メール取り込みツール（任意）
+
+[メールの取り込み](tools/imap-gmail-archive.md)を使うときだけ行います。使わない環境では、下のリポジトリ変数を
+置かなければジョブは作られず、画面からの設定の保存もできません（Secret Manager の権限が無いため失敗します）。
+権限の考え方はツールの文書の「権限（IAM）」にあります。
+
+```bash
+PROJECT_ID=<your-gcp-project-id>
+REGION=asia-northeast1
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+API_SA=portal-api@"$PROJECT_ID".iam.gserviceaccount.com
+DEPLOY_SA=<デプロイ用 SA のメール（リポジトリ変数 SA_EMAIL）>
+
+gcloud services enable secretmanager.googleapis.com gmail.googleapis.com \
+  cloudscheduler.googleapis.com --project "$PROJECT_ID"
+
+# ジョブごとのサービスアカウント（portal-api とは分ける）
+gcloud iam service-accounts create mail-archive-copy --project "$PROJECT_ID"
+gcloud iam service-accounts create mail-archive-delete --project "$PROJECT_ID"
+gcloud iam service-accounts create mail-archive-scheduler --project "$PROJECT_ID"
+COPY_SA=mail-archive-copy@"$PROJECT_ID".iam.gserviceaccount.com
+DELETE_SA=mail-archive-delete@"$PROJECT_ID".iam.gserviceaccount.com
+SCHED_SA=mail-archive-scheduler@"$PROJECT_ID".iam.gserviceaccount.com
+
+for sa in "$COPY_SA" "$DELETE_SA"; do
+  # 代理トークン（Gmail）に自分で署名する
+  gcloud iam service-accounts add-iam-policy-binding "$sa" \
+    --member "serviceAccount:$sa" --role roles/iam.serviceAccountTokenCreator \
+    --project "$PROJECT_ID"
+  # 設定・結果・ロックを Firestore に読み書きする
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member "serviceAccount:$sa" --role roles/datastore.user --condition None
+  # パスワードを読む（imap-password-- で始まるシークレットだけ）
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member "serviceAccount:$sa" --role roles/secretmanager.secretAccessor \
+    --condition "expression=resource.name.startsWith(\"projects/$PROJECT_NUMBER/secrets/imap-password--\"),title=imap-password-only"
+  # デプロイ用 SA がジョブにこの SA を付けられるようにする
+  gcloud iam service-accounts add-iam-policy-binding "$sa" \
+    --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser \
+    --project "$PROJECT_ID"
+done
+
+# portal-api: パスワードを書く・消すだけ（読まない）。versions.access を含めない
+gcloud iam roles create mailArchivePasswordWriter --project "$PROJECT_ID" \
+  --title "IMAP password writer" \
+  --permissions secretmanager.secrets.create,secretmanager.secrets.delete,secretmanager.versions.add,secretmanager.versions.list,secretmanager.versions.destroy
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$API_SA" \
+  --role "projects/$PROJECT_ID/roles/mailArchivePasswordWriter" \
+  --condition "expression=resource.name.startsWith(\"projects/$PROJECT_NUMBER/secrets/imap-password--\"),title=imap-password-only"
+
+# デプロイ用 SA: PR を閉じたときにプレビューのシークレットを消す。
+# 一覧（secrets.list）はプロジェクトに対して判定されるので条件なし、消すのは imap-password-- だけ
+gcloud iam roles create mailArchivePreviewLister --project "$PROJECT_ID" \
+  --title "IMAP preview secret lister" --permissions secretmanager.secrets.list
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$DEPLOY_SA" \
+  --role "projects/$PROJECT_ID/roles/mailArchivePreviewLister" --condition None
+gcloud iam roles create mailArchivePreviewCleaner --project "$PROJECT_ID" \
+  --title "IMAP preview secret cleaner" --permissions secretmanager.secrets.delete
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$DEPLOY_SA" \
+  --role "projects/$PROJECT_ID/roles/mailArchivePreviewCleaner" \
+  --condition "expression=resource.name.startsWith(\"projects/$PROJECT_NUMBER/secrets/imap-password--\"),title=imap-password-only"
+```
+
+* 名前の条件は `secrets.create` にも効きます（作るシークレットの名前で判定される。確かめ済み）。`secrets.list` は
+  プロジェクトに対して判定されるので、デプロイ用 SA の一覧のロールだけは条件なしで付けます（一覧で見えるのは
+  名前とラベルだけで、中身は読めません）
+* 先に `mailArchivePreviewCleaner` を一覧と削除の両方を持つロールとして作っていた場合は、
+  `gcloud iam roles update mailArchivePreviewCleaner --project "$PROJECT_ID" --permissions secretmanager.secrets.delete`
+  で削除だけにし、条件なしのバインディングを外して（`remove-iam-policy-binding … --condition None`）上の条件付きに付け直します
+* portal-api と 2 つのジョブ、ジョブ同士の間に `serviceAccountUser`・`serviceAccountTokenCreator` を付けないこと
+  （互いになりすませると、権限を分けた意味がなくなります）。
+  `gcloud iam service-accounts get-iam-policy "$COPY_SA"` などで確かめます
+
+### Gmail の代理アクセス
+
+「3. Domain-wide delegation」と同じ画面で、**ジョブのサービスアカウントのクライアント ID ごとに**登録します
+（portal-api のクライアント ID には足しません）。
+
+| クライアント ID | スコープ |
+| --- | --- |
+| `mail-archive-copy` | `https://www.googleapis.com/auth/gmail.insert`、`https://www.googleapis.com/auth/gmail.metadata` |
+| `mail-archive-delete` | `https://www.googleapis.com/auth/gmail.metadata` |
+
+### リポジトリ変数とジョブの起動
+
+1. リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL` に上の 2 つのメールを置く
+   （片方だけだとデプロイが止まります）。次の本番デプロイで `mail-archive-copy`・`mail-archive-delete` の
+   ジョブと、ドライランの `mail-archive-dry-run` のジョブ（削除のジョブの SA で動く）が作られ、portal-api に
+   `MAIL_ARCHIVE_DELETE_JOB`・`MAIL_ARCHIVE_DRY_RUN_JOB` が渡ります
+2. 最初のデプロイの後に、ジョブを起動する権限を付け、Scheduler を作ります
+
+```bash
+# 削除のジョブは、承認ボタン（portal-api）とコピーのジョブが起動する
+for m in "serviceAccount:$API_SA" "serviceAccount:$COPY_SA"; do
+  gcloud run jobs add-iam-policy-binding mail-archive-delete --region "$REGION" \
+    --member "$m" --role roles/run.invoker --project "$PROJECT_ID"
+done
+# ドライランのジョブは、ドライランのボタン（portal-api）が起動する
+gcloud run jobs add-iam-policy-binding mail-archive-dry-run --region "$REGION" \
+  --member "serviceAccount:$API_SA" --role roles/run.invoker --project "$PROJECT_ID"
+# コピーのジョブは、Scheduler が週 1 回（月曜 3:00 JST）起動する
+gcloud run jobs add-iam-policy-binding mail-archive-copy --region "$REGION" \
+  --member "serviceAccount:$SCHED_SA" --role roles/run.invoker --project "$PROJECT_ID"
+gcloud scheduler jobs create http mail-archive-copy-weekly --location "$REGION" \
+  --schedule "0 3 * * 1" --time-zone "Asia/Tokyo" --http-method POST \
+  --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/jobs/mail-archive-copy:run" \
+  --oauth-service-account-email "$SCHED_SA" --project "$PROJECT_ID"
+```
+
+利用者ごとの間隔（1・2・4 週）は、コピーのジョブが前回の実行日を見て、その週に処理するかを決めます。
+Scheduler の頻度は週 1 回のままにしてください。
+
+* （推奨）IAM と管理 → 監査ログで Secret Manager の「データ読み取り」を有効にすると、パスワードを誰がいつ
+  読んだかが残ります

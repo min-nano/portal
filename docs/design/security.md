@@ -17,6 +17,8 @@ Microsoft 365 の予定表（Teams 会議）も、同じ考え方で**確認し�
 
 全利用者共通の設定（雛形フォルダ ID・ファイル名、ポータルの名前とロゴ）は **Firestore** に保存します。人が直接編集できる Drive 上の JSON ファイルと違い、管理ユーザーの誤操作で設定が壊れるリスクがなく、アクセスはランタイム SA の IAM（`roles/datastore.user`）だけで完結します。delegation のスコープも広げません。保存先は環境（チャンネル）ごとに分かれています（[セットアップ](../setup.md#5-共有設定firestore)の「共有設定（Firestore）」参照）。
 
+利用者のパスワードを預かるのはメールの取り込みツールだけで、**Secret Manager** に利用者ごとのシークレットとして置きます。インターネットに面した portal-api は書く・消すだけで読めず、読むのは別のサービスアカウントで動く Cloud Run ジョブだけです。Gmail への代理アクセス（`gmail.insert`・`gmail.metadata`）もそのジョブのサービスアカウントにだけ登録し、portal-api のクライアント ID には足しません（[tools/imap-gmail-archive.md](../tools/imap-gmail-archive.md#imap-のパスワードの保存)）。
+
 ## 外部ユーザー（組織外のアカウント）
 
 組織外の Google アカウント（例 `someone@gmail.com`）も、`ALLOW_EXTERNAL_USERS` を `true` にし、管理者が Clerk にその人のユーザーを作れば使えます（下の「外部ユーザーのサインインの方法」）。バックエンドは社内ドメインかどうかだけを見て、社内ドメイン以外を外部ユーザーとして通します。**誰を通すかは Clerk が決めます**（Access mode を Invite-only にし、利用者が自分でユーザーを作れないようにする）。外部ユーザーのアドレスの一覧をバックエンドにも持つと、Clerk のユーザーと二重に管理することになるので持ちません。そのため、`ALLOW_EXTERNAL_USERS` を `true` にしたインスタンスでは、**Clerk の Access mode を Invite-only にしておくことが必須**です（Open のままだと、どの Google アカウントでもサインアップして外部ユーザーとして使えてしまう。PR プレビューで `ALLOW_EXTERNAL_USERS_PREVIEW` を `true` にするときの開発インスタンスも同じ）。`true` にする前に、前提 5 のとおり、社内ドメイン以外の Clerk ユーザーが使わせたい人だけであることを確かめてください（Invite-only は既存のユーザーのサインインを止めないので、残っているユーザーはそのまま外部ユーザーになる）。外部ユーザーにできるのは Drive を使わないツールだけなので、崩れたときに起きるのは計算ツールを使われる（Cloud Run の費用が掛かる）ことで、社内のデータには届きません。

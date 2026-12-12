@@ -68,6 +68,9 @@ jobs:
           ALLOW_EXTERNAL_USERS: '${{ vars.ALLOW_EXTERNAL_USERS }}'
           RUNTIME_SA_EMAIL: '${{ vars.RUNTIME_SA_EMAIL }}'
           FIRESTORE_DATABASE: '${{ vars.FIRESTORE_DATABASE }}'
+          PROJECT_ID: '${{ vars.PROJECT_ID }}'
+          MAIL_ARCHIVE_COPY_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_COPY_SA_EMAIL }}'
+          MAIL_ARCHIVE_DELETE_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_DELETE_SA_EMAIL }}'
         run: |
           # pk_test_ を誤って設定すると、本番が開発（テスト）インスタンスの
           # トークンを受け付けてしまう。本番インスタンスのキーであることを
@@ -106,6 +109,16 @@ jobs:
           if [ -n "$FIRESTORE_DATABASE" ]; then
             env_vars="$env_vars;FIRESTORE_DATABASE=$FIRESTORE_DATABASE"
           fi
+          # 任意。IMAP メール取り込みツールのジョブを使うときだけ、2 つのジョブの SA を
+          # リポジトリ変数に設定する（docs/setup.md「11. IMAP メール取り込みツール」）。
+          # portal-api は承認ボタンで削除のジョブを起動するので、そのリソース名を渡す。
+          # 片方だけの設定は、ジョブが半分しか無い本番になるので止める。
+          if [ -n "$MAIL_ARCHIVE_COPY_SA_EMAIL" ] || [ -n "$MAIL_ARCHIVE_DELETE_SA_EMAIL" ]; then
+            .github/scripts/require-vars.sh MAIL_ARCHIVE_COPY_SA_EMAIL MAIL_ARCHIVE_DELETE_SA_EMAIL
+            env_vars="$env_vars;MAIL_ARCHIVE_DELETE_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-delete"
+            env_vars="$env_vars;MAIL_ARCHIVE_DRY_RUN_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-dry-run"
+            echo "MAIL_ARCHIVE_JOBS=true" >> "$GITHUB_ENV"
+          fi
           echo "RUN_ENV_VARS=^;^$env_vars" >> "$GITHUB_ENV"
       - id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
@@ -131,6 +144,57 @@ jobs:
             --project '${{ vars.PROJECT_ID }}' \
             --service-account '${{ vars.RUNTIME_SA_EMAIL }}' \
             --set-env-vars "$RUN_ENV_VARS" \
+            --quiet
+      - name: Deploy the mail archive jobs
+        # IMAP メール取り込みツールの 3 つの Cloud Run ジョブ（コピー・削除・ドライラン）を、いま
+        # デプロイした portal-api と同じイメージで作り直す（ビルドは 1 回だけ）。
+        # ジョブごとに別のサービスアカウントで動かす（domain-wide delegation のスコープを
+        # ジョブごとに要るものだけにするため。docs/tools/imap-gmail-archive.md）。
+        # DWD_SERVICE_ACCOUNT_EMAIL は代理トークンに署名する SA で、ジョブ自身の SA。
+        # 起動は Cloud Scheduler（コピー。週 1 回）と、承認ボタン・コピーのジョブ（削除）、
+        # ドライランのボタン（ドライラン）。
+        # タスクの時間の上限は、1 回の処理の上限（6 時間。app/mail_archive/common.py）より長くとる。
+        if: env.MAIL_ARCHIVE_JOBS == 'true'
+        env:
+          PROJECT_ID: '${{ vars.PROJECT_ID }}'
+          COPY_SA: '${{ vars.MAIL_ARCHIVE_COPY_SA_EMAIL }}'
+          DELETE_SA: '${{ vars.MAIL_ARCHIVE_DELETE_SA_EMAIL }}'
+          FIRESTORE_DATABASE: '${{ vars.FIRESTORE_DATABASE }}'
+        run: |
+          image="$(gcloud run services describe portal-api --region asia-northeast1 \
+            --project "$PROJECT_ID" --format='value(spec.template.spec.containers[0].image)')"
+          base="SETTINGS_CHANNEL_PATH=static-channels/production"
+          if [ -n "$FIRESTORE_DATABASE" ]; then
+            base="$base;FIRESTORE_DATABASE=$FIRESTORE_DATABASE"
+          fi
+          delete_job="projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-delete"
+          gcloud run jobs deploy mail-archive-copy \
+            --image "$image" \
+            --region asia-northeast1 \
+            --project "$PROJECT_ID" \
+            --service-account "$COPY_SA" \
+            --command python --args=-m,app.mail_archive.copy_job \
+            --task-timeout 7h --max-retries 0 \
+            --set-env-vars "^;^$base;DWD_SERVICE_ACCOUNT_EMAIL=$COPY_SA;MAIL_ARCHIVE_DELETE_JOB=$delete_job" \
+            --quiet
+          gcloud run jobs deploy mail-archive-delete \
+            --image "$image" \
+            --region asia-northeast1 \
+            --project "$PROJECT_ID" \
+            --service-account "$DELETE_SA" \
+            --command python --args=-m,app.mail_archive.delete_job \
+            --task-timeout 7h --max-retries 0 \
+            --set-env-vars "^;^$base;DWD_SERVICE_ACCOUNT_EMAIL=$DELETE_SA" \
+            --quiet
+          # ドライラン（読むだけ）は、メールを足す権限の無い削除のジョブの SA で動かす。
+          gcloud run jobs deploy mail-archive-dry-run \
+            --image "$image" \
+            --region asia-northeast1 \
+            --project "$PROJECT_ID" \
+            --service-account "$DELETE_SA" \
+            --command python --args=-m,app.mail_archive.dry_run_job \
+            --task-timeout 7h --max-retries 0 \
+            --set-env-vars "^;^$base;DWD_SERVICE_ACCOUNT_EMAIL=$DELETE_SA" \
             --quiet
       - name: Apply the Artifact Registry cleanup policy
         # ソースデプロイのイメージが溜まり続けないよう、リポジトリの
