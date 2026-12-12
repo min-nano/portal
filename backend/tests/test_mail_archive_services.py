@@ -564,14 +564,14 @@ def test_an_expired_lock_changed_by_another_run_is_not_deleted(firestore, monkey
 
 
 def test_an_expired_lock_that_vanished_is_retaken(firestore, monkeypatch):
-    real_get = Document.get
-
     def get_after_it_was_released(self):
         return Snapshot("x", None)
 
     firestore.docs[LOCK_DOC] = {"until": datetime(2000, 1, 1, tzinfo=UTC)}
 
-    def create_conflicts_once(self, values, calls=[]):
+    calls = []
+
+    def create_conflicts_once(self, values):
         calls.append(1)
         if len(calls) == 1:
             raise google_exceptions.AlreadyExists("exists")

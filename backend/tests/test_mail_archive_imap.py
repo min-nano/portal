@@ -102,10 +102,12 @@ def test_modified_utf7_names_are_decoded():
 
 def test_open_returns_uidvalidity_and_fails_loudly():
     box = mailbox()
-    assert box.open("Archive", readonly=True) == 7
+    validity = box.open("Archive", readonly=True)
+    assert validity == 7
     assert box._conn.calls[-1] == ("SELECT", "Archive", True)
     box._conn.uidvalidity = [None]
-    assert box.open("Archive", readonly=False) == 0
+    validity = box.open("Archive", readonly=False)
+    assert validity == 0
     with pytest.raises(ImapError, match="フォルダ「ゴミ箱」を開くのに失敗しました"):
         mailbox(responses={"SELECT": ("NO", [b"no such"])}).open("&MLQw33ux-", readonly=True)
 

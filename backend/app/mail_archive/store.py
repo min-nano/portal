@@ -128,4 +128,4 @@ def release(email: str, token: str) -> None:
     try:
         document.delete(option=client.write_option(last_update_time=held.update_time))
     except (google_exceptions.FailedPrecondition, google_exceptions.NotFound):
-        pass
+        pass  # 読んだ後にほかの実行が取り直した・消えた印は、消さない

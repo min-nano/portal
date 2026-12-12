@@ -150,7 +150,7 @@ class Mailbox:
         try:
             self._conn.logout()
         except Exception:
-            pass
+            pass  # 閉じるだけなので、切れていても構わない
 
     def folders(self) -> list[Folder]:
         typ, data = self._conn.list()
@@ -284,7 +284,7 @@ def connect(host: str, username: str, password: str) -> Mailbox:
         try:
             conn.logout()
         except Exception:
-            pass
+            pass  # ログインの失敗を伝えるのが先。閉じられなくても構わない
         raise ImapError(
             "IMAP にログインできませんでした。ユーザー名とアプリ用パスワードを確かめてください。", 400
         ) from None
