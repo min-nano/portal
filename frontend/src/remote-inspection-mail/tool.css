@@ -3,13 +3,54 @@
  * 骨組み（styles/layout.css）と部品（styles/components.css）で足りるものは
  * ここには書かない。色・余白・字送りは必ず styles/tokens.css の変数を使う。 */
 
+/* カードの中のかたまり（見出し・欄・ボタン・説明）は、同じ間隔で縦に積む。
+   かたまりごとの上下の余白に任せると、ボタンの上だけ詰まる・空の説明の行の
+   ぶんだけ空く、といった不揃いが出るため。空の説明の行と、まだ欄の無い桝目
+   （ページを読む前の入力欄）は場所を取らない。 */
+#mailForm > .card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+#mailForm > .card > * {
+  margin: 0;
+}
+
+#mailForm > .card > .hint:empty,
+#mailForm > .card > .field-grid:empty {
+  display: none;
+}
+
+/* 会議の日時と長さ。値の長さに合わせた幅で横に並べ、入りきらなければ折り返す
+   （1 欄で 1 行を使うと、短い値の欄が無駄に大きくなる）。 */
+.meeting-time {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s-3);
+}
+
+/* 幅は、狭い電話（幅 375px）でも日付と時刻が 1 行に入り、時刻が 12 時間制
+   （「04:00 PM」）で出るブラウザでも切れない大きさ。 */
+.meeting-time .field-date {
+  flex: 0 0 9.75rem;
+}
+
+.meeting-time .field-time {
+  flex: 0 0 9rem;
+}
+
+.meeting-time .field-minutes {
+  flex: 0 0 7.5rem;
+}
+
 /* 保存したページを選ぶボタンと、選んだファイルの名前を 1 行に並べる。 */
 .page-reading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-2);
-  margin-bottom: var(--s-3);
 }
 
 .page-reading .hint {
@@ -18,11 +59,6 @@
 }
 
 /* 委託元の画面の連絡欄。日時や担当者を見比べられるように、改行を残す。 */
-.memo,
-.microsoft-settings {
-  margin-top: var(--s-3);
-}
-
 .memo summary,
 .microsoft-settings summary {
   cursor: pointer;
@@ -57,7 +93,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-2);
-  margin-top: var(--s-3);
 }
 
 .mail-link {

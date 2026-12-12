@@ -49,16 +49,16 @@
     <h3>2. Teams 会議</h3>
     <!-- 会議の日時と長さ。読み取りの設定に「会議開始日時」「会議終了日時」「会議の長さ」が
          あればそこから入り、無ければここで入れる。 -->
-    <div class="field-grid">
-      <div class="field field-narrow">
+    <div class="meeting-time">
+      <div class="field field-date">
         <label for="date">検査日</label>
         <div class="field-row"><input type="date" id="date"></div>
       </div>
-      <div class="field field-narrow">
+      <div class="field field-time">
         <label for="time">開始時刻</label>
         <div class="field-row"><input type="time" id="time" step="300"></div>
       </div>
-      <div class="field field-narrow">
+      <div class="field field-minutes">
         <label for="duration">会議の長さ</label>
         <div class="field-row">
           <input type="number" id="duration" inputmode="numeric" min="5" max="480" step="5">
