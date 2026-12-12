@@ -11,6 +11,10 @@ Cloud Run ジョブが行う（app/mail_archive/。設計は docs/tools/imap-gma
   POST   /approve     前回のコピーの分の削除を承認し、削除のジョブを起動する
   POST   /dry-run     ドライラン（コピーする予定の確認。何も書き込まない）を依頼し、そのジョブを起動する
 
+設定には、直近のメールを本人の Google ドライブへ 1 日 1 回書き出すかどうか（driveExport）と、
+その書き出し先のフォルダ（driveExportFolder。選ばなければ既定のフォルダ）も含む。
+書き出しは別のジョブが行う（app/mail_archive/drive_export_job.py）。
+
 設定はいつもサインインした本人の分だけを読み書きする（URL や本文で人を選ばない）。
 保存した後のパスワードは、portal-api には読めない（Secret Manager の版を読む権限を
 持たない）。画面にも返さない。
@@ -18,13 +22,15 @@ Cloud Run ジョブが行う（app/mail_archive/。設計は docs/tools/imap-gma
 
 import imaplib
 import time
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
+import google.auth.exceptions
+import requests
 from fastapi import Body, Depends
 
-from .. import portal_sdk
+from .. import google_drive, portal_sdk
 from ..clerk_auth import User
-from ..mail_archive import common, imap, jobs, passwords, store
+from ..mail_archive import common, drive_export, drive_export_job, imap, jobs, passwords, store
 from ..portal_sdk import Tool, ToolError, require_internal_user
 
 TOOL_ID = "imap-gmail-archive"
@@ -54,6 +60,8 @@ def _jsonable(value):
 
 
 def _view(settings: dict) -> dict:
+    if settings.get("removed"):  # 消した設定の、書き出しの片付けのために残しているもの
+        settings = {}
     return {
         "configured": bool(settings),
         "host": settings.get("host", ""),
@@ -68,8 +76,14 @@ def _view(settings: dict) -> dict:
         "copy": _jsonable(settings.get("copy")),
         "delete": _jsonable(settings.get("delete")),
         "dryRun": _jsonable(settings.get("dry_run")),
+        "driveExport": bool(settings.get("drive_export_enabled")),
+        "driveExportResult": _jsonable(settings.get("drive_export")),
+        "driveExportFolderId": settings.get("drive_export_folder_id") or "",
+        "driveExportFolderDefault": bool(settings.get("drive_export_folder_default", True)),
+        "driveExportTarget": settings.get("drive_export_target"),
         "deleteJobAvailable": bool(jobs.delete_job_name()),
         "dryRunJobAvailable": bool(jobs.dry_run_job_name()),
+        "driveExportJobAvailable": bool(jobs.drive_export_job_name()),
     }
 
 
@@ -201,6 +215,38 @@ def _choice(body: dict, name: str, choices: tuple, default, message: str):
     return value
 
 
+def _drive_target(body: dict, current: dict, email: str, enabled: bool):
+    """書き出し先のフォルダ。送られなければ今のまま、null なら既定のフォルダ、{id} なら本人の代理で確かめる。
+
+    今と同じフォルダなら確かめ直さない（フォルダが消されても、ほかの設定を保存できるように。
+    使えなくなったことは、ジョブの結果に出る）。書き出しを「しない」のままなら、確かめずに覚える
+    （ほかの設定の保存を妨げない。「する」にした後は、ジョブが書く前に確かめる）。
+    """
+    if "driveExportFolder" not in body:
+        return current.get("drive_export_target")
+    chosen = body["driveExportFolder"]
+    if chosen is None:
+        return None
+    if not isinstance(chosen, dict) or not isinstance(chosen.get("id"), str) or not chosen["id"].strip():
+        raise ToolError("書き出し先のフォルダが正しくありません。選び直してください。")
+    folder_id = chosen["id"].strip()
+    previous = current.get("drive_export_target")
+    if previous and previous.get("id") == folder_id:
+        return previous
+    if not enabled:
+        if not drive_export.is_file_id(folder_id):  # 確かめずに残すので、形だけは見る
+            raise ToolError("書き出し先のフォルダが正しくありません。選び直してください。")
+        name = chosen.get("name")
+        return {"id": folder_id, "name": name[:200] if isinstance(name, str) else ""}
+    try:
+        # 書き込めるかを見るので、drive のスコープのセッションで確かめる（読み取り専用では capabilities が
+        # 書き込めない側に出ることがある）。PDF を保存するツールと同じ、portal-api に登録する drive だけを取る。
+        session = google_drive.delegated_scoped_session(email, [google_drive.DRIVE_SCOPE])
+        return drive_export.check_folder(session, folder_id)
+    except (google.auth.exceptions.GoogleAuthError, requests.RequestException) as error:
+        raise ToolError(f"Google ドライブのフォルダを確かめられませんでした（{error}）。", 502) from error
+
+
 def _today() -> date:
     return datetime.now(common.TOKYO).date()
 
@@ -222,6 +268,11 @@ def save_settings(body: dict = Body(default={}), user: User = Depends(require_in
     interval = _choice(body, "intervalWeeks", INTERVALS, 4, "コピーの間隔は 1・2・4 週から選んでください。")
     delete_mode = _choice(body, "deleteMode", DELETE_MODES, "manual", "削除の承認は「手動」か「自動」から選んでください。")
     age_days = _age_days(body)
+    drive_export = body.get("driveExport", bool(current.get("drive_export_enabled")))
+    if not isinstance(drive_export, bool):
+        raise ToolError("Google ドライブへの書き出しは、する・しないで選んでください。")
+
+    drive_target = _drive_target(body, current, user.email, drive_export)
 
     if password:
         available = _list_folders(host, username, password)
@@ -244,16 +295,40 @@ def save_settings(body: dict = Body(default={}), user: User = Depends(require_in
         "age_days": age_days,
         "interval_weeks": interval,
         "delete_mode": delete_mode,
+        "drive_export_enabled": drive_export,
+        "drive_export_target": drive_target,
         "password_set": True,
+        "removed": False,  # 保存の途中で設定を消されても、印の上に書いた設定をふつうの設定に戻す
     }
+    if current.get("removed"):
+        # 消した設定の印の上に設定し直すときは、片付け待ちのフォルダだけを引き継ぐ（消した間にほかのジョブが
+        # 書いた結果や削除の承認を、新しい設定に持ち込まない）。
+        return _view(store.replace_keeping_folders(user.email, values, create=True))
     store.merge(user.email, values)
     return _view({**current, **values})
 
 
 @router.delete("/settings")
 def delete_settings(user: User = Depends(require_internal_user)):
+    """設定とパスワードを消す。
+
+    Google ドライブに書き出したファイルが残っていそうなら、フォルダのフィールドだけを残して removed にする
+    （書き出しのジョブが 7 日で消し終えてから、ドキュメントも消す）。消すとジョブがこの人を知らなくなるため。
+    書き出しのジョブがある環境で書き出しを使っていた（「する」にした・書き出したことがある）人も、まだフォルダが
+    無くても残す（書き出しの途中で消されると、ジョブが作ったフォルダを書き留められなくなるため。片付けるものが
+    無ければ、ジョブが後で消す）。パスワードは設定を消してから消す（設定を消せなかったときに、パスワードの無い
+    設定が残らないように）。
+    """
+    current = store.get(user.email)
+    used_export = current.get("drive_export_enabled") or current.get("drive_export")
+    if current.get("removed"):
+        pass  # もう消してある（片付けを待っている）
+    elif (used_export and jobs.drive_export_job_name()) or drive_export_job.all_folders(current):
+        # フォルダのフィールドは、書き出しのジョブが同時に書いたものも残す。
+        store.replace_keeping_folders(user.email, {"removed": True, "removed_at": datetime.now(UTC)}, create=False)
+    else:
+        store.delete(user.email)
     passwords.delete(user.email)
-    store.delete(user.email)
     return _view({})
 
 

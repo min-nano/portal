@@ -81,6 +81,14 @@ def env(monkeypatch):
 
     monkeypatch.setattr(store, "merge", merge)
     monkeypatch.setattr(store, "delete", lambda email: e.docs.pop(email, None))
+    def replace_keeping_folders(email, values, create):
+        if email not in e.docs and not create:
+            return {}
+        kept = {k: v for k, v in e.docs.get(email, {}).items() if k in store.FOLDER_FIELDS}
+        e.docs[email] = {**kept, **values}
+        return dict(e.docs[email])
+
+    monkeypatch.setattr(store, "replace_keeping_folders", replace_keeping_folders)
     monkeypatch.setattr(passwords, "put_password", lambda email, pw: e.secrets.__setitem__(email, pw))
     monkeypatch.setattr(passwords, "delete", lambda email: e.secrets.pop(email, None))
 
@@ -245,6 +253,65 @@ def test_delete_removes_settings_and_the_password(client, env):
     assert env.docs == {} and env.secrets == {}
 
 
+def test_delete_keeps_only_the_drive_folders_until_the_job_cleans_up(client, env):
+    client.put(f"{URL}/settings", json=body())
+    old_folders = [{"id": "team", "default": False, "drive": "d1"}]
+    env.docs[TEST_EMAIL].update(drive_export_folder_id="f1", drive_export_old_folders=old_folders)
+    resp = client.delete(f"{URL}/settings")
+    assert resp.status_code == 200 and resp.json()["configured"] is False and env.secrets == {}
+    assert env.docs[TEST_EMAIL].pop("removed_at").tzinfo is UTC
+    assert env.docs[TEST_EMAIL] == {"removed": True, "drive_export_folder_id": "f1", "drive_export_old_folders": old_folders}
+    # 画面には、消した設定として出す。設定し直すと、片付けを待っていたフォルダも引き継ぐ。
+    assert client.get(f"{URL}/settings").json()["configured"] is False
+    # 消した間にほかのジョブが書いたもの（削除の承認など）は、持ち込まない。
+    env.docs[TEST_EMAIL]["delete"] = {"approved_cutoff": "2026-11-01"}
+    view = client.put(f"{URL}/settings", json=body()).json()
+    assert view["configured"] is True
+    doc = env.docs[TEST_EMAIL]
+    assert doc["removed"] is False and "delete" not in doc and doc["drive_export_folder_id"] == "f1"
+    assert doc["drive_export_old_folders"] == old_folders and doc["host"] == "imap.mail.me.com"
+
+
+def test_delete_keeps_a_mark_while_the_export_is_on_even_without_a_folder_yet(client, env, monkeypatch):
+    """書き出しの途中で消されても、ジョブが作ったフォルダを書き留められるように、印を残す。"""
+    client.put(f"{URL}/settings", json=body(driveExport=True))
+    # 書き出しのジョブが無い環境では、片付ける人がいないので残さない。
+    client.delete(f"{URL}/settings")
+    assert env.docs == {}
+    monkeypatch.setenv("MAIL_ARCHIVE_DRIVE_EXPORT_JOB", "projects/p/locations/r/jobs/mail-archive-drive-export")
+    client.delete(f"{URL}/settings")  # 設定が無ければ、印も作らない
+    assert env.docs == {}
+    client.put(f"{URL}/settings", json=body(driveExport=True))
+    client.delete(f"{URL}/settings")
+    removed_at = env.docs[TEST_EMAIL]["removed_at"]
+    assert removed_at.tzinfo is UTC and env.docs[TEST_EMAIL] == {"removed": True, "removed_at": removed_at}
+    # もう一度消しても、待つ時間を延ばさない。
+    client.delete(f"{URL}/settings")
+    assert env.docs[TEST_EMAIL]["removed_at"] is removed_at
+    # 「しない」に戻していても、書き出したことがあれば残す。書き出しを使っていない人は残さない。
+    client.put(f"{URL}/settings", json=body())
+    env.docs[TEST_EMAIL]["drive_export"] = {"finished_at": None}
+    client.delete(f"{URL}/settings")
+    assert env.docs[TEST_EMAIL]["removed"] is True
+    env.docs.clear()
+    client.put(f"{URL}/settings", json=body())
+    client.delete(f"{URL}/settings")
+    assert env.docs == {}
+
+
+def test_a_failed_delete_keeps_the_password(client, env, monkeypatch):
+    from app import settings_store
+
+    client.put(f"{URL}/settings", json=body())
+
+    def refuse(email):
+        raise settings_store.SettingsError("Firestore に書けません")
+
+    monkeypatch.setattr(store, "delete", refuse)
+    assert client.delete(f"{URL}/settings").status_code == 500
+    assert env.secrets == {TEST_EMAIL: "app-pass"}
+
+
 def finished_copy(**overrides):
     copy = {
         "started_at": datetime(2026, 12, 12, 1, tzinfo=UTC),
@@ -392,3 +459,99 @@ def test_a_failing_folder_list_is_a_readable_error(client, env, monkeypatch):
     resp = client.post(f"{URL}/connection", json={"host": "h.example.com", "username": "me", "password": "pw"})
     assert resp.status_code == 502 and "フォルダの一覧を読めませんでした" in resp.json()["error"]
     assert env.mailboxes[-1].logged_out  # 失敗しても接続は閉じる
+
+
+def test_drive_export_is_off_until_chosen_and_kept_when_not_sent(client, env):
+    view = client.get(f"{URL}/settings").json()
+    assert (view["driveExport"], view["driveExportResult"], view["driveExportFolderId"]) == (False, None, "")
+    view = client.put(f"{URL}/settings", json=body()).json()
+    assert view["driveExport"] is False and env.docs[TEST_EMAIL]["drive_export_enabled"] is False
+    view = client.put(f"{URL}/settings", json=body(password=None, driveExport=True)).json()
+    assert view["driveExport"] is True and env.docs[TEST_EMAIL]["drive_export_enabled"] is True
+    # 送られてこなければ（古い画面など）、今の選択のまま。
+    client.put(f"{URL}/settings", json=body(password=None))
+    assert env.docs[TEST_EMAIL]["drive_export_enabled"] is True
+    env.docs[TEST_EMAIL]["drive_export"] = {"finished_at": datetime(2026, 12, 12, tzinfo=UTC), "written": 3}
+    env.docs[TEST_EMAIL]["drive_export_folder_id"] = "folder-1"
+    view = client.get(f"{URL}/settings").json()
+    assert view["driveExportResult"] == {"finished_at": "2026-12-12T00:00:00+00:00", "written": 3}
+    assert view["driveExportFolderId"] == "folder-1"
+
+
+def test_drive_export_must_be_a_yes_or_no(client, env):
+    resp = client.put(f"{URL}/settings", json=body(driveExport="yes"))
+    assert resp.status_code == 400 and "Google ドライブへの書き出し" in resp.json()["error"]
+    assert env.docs == {} and env.secrets == {}
+
+
+def test_the_view_says_whether_the_drive_export_job_exists(client, env, monkeypatch):
+    env.docs[TEST_EMAIL] = {"password_set": True, "folders": []}
+    assert client.get(f"{URL}/settings").json()["driveExportJobAvailable"] is False
+    monkeypatch.setenv("MAIL_ARCHIVE_DRIVE_EXPORT_JOB", "projects/p/locations/r/jobs/mail-archive-drive-export")
+    assert client.get(f"{URL}/settings").json()["driveExportJobAvailable"] is True
+
+
+def test_the_drive_export_folder_can_be_chosen_and_reset(client, env, monkeypatch):
+    from app import google_drive
+    from app.mail_archive import drive_export
+
+    checked = []
+    monkeypatch.setattr(google_drive, "delegated_scoped_session", lambda email, scopes: f"session:{email}")
+
+    def check_folder(session, folder_id):
+        checked.append((session, folder_id))
+        if folder_id == "gone":
+            raise drive_export.DriveExportError("書き出し先のフォルダが見つかりません", 400)
+        return {"id": folder_id, "name": "受け箱"}
+
+    monkeypatch.setattr(drive_export, "check_folder", check_folder)
+    view = client.put(f"{URL}/settings", json=body()).json()
+    assert view["driveExportTarget"] is None
+    # 書き出しが「しない」のままなら、確かめずに覚える。
+    view = client.put(f"{URL}/settings", json=body(password=None, driveExportFolder={"id": "f1", "name": "前"})).json()
+    assert view["driveExportTarget"] == {"id": "f1", "name": "前"} and checked == []
+    client.put(f"{URL}/settings", json=body(password=None, driveExportFolder={"id": "f2", "name": 3}))
+    assert env.docs[TEST_EMAIL]["drive_export_target"] == {"id": "f2", "name": ""}
+    view = client.put(
+        f"{URL}/settings", json=body(password=None, driveExport=True, driveExportFolder={"id": " f9 "})
+    ).json()
+    assert view["driveExportTarget"] == {"id": "f9", "name": "受け箱"}
+    assert checked == [(f"session:{TEST_EMAIL}", "f9")]
+    # 送られてこなければ今のまま、null なら既定のフォルダへ。
+    client.put(f"{URL}/settings", json=body(password=None))
+    assert env.docs[TEST_EMAIL]["drive_export_target"] == {"id": "f9", "name": "受け箱"}
+    # 同じフォルダなら確かめ直さない（消されていても、ほかの設定を保存できる）。
+    resp = client.put(f"{URL}/settings", json=body(password=None, driveExport=False, driveExportFolder={"id": "f9"}))
+    assert resp.status_code == 200 and len(checked) == 1
+    assert env.docs[TEST_EMAIL]["drive_export_target"] == {"id": "f9", "name": "受け箱"}
+    view = client.put(f"{URL}/settings", json={**body(password=None), "driveExportFolder": None}).json()
+    assert view["driveExportTarget"] is None and env.docs[TEST_EMAIL]["drive_export_target"] is None
+    # 使えないフォルダ・形の違うものは保存しない。
+    resp = client.put(f"{URL}/settings", json=body(password=None, driveExport=True, driveExportFolder={"id": "gone"}))
+    assert resp.status_code == 400 and "見つかりません" in resp.json()["error"]
+    for bad in ("f9", {"id": ""}, {"id": 3}, {}, {"id": "../x"}, {"id": "a" * 201}):
+        resp = client.put(f"{URL}/settings", json=body(password=None, driveExportFolder=bad))
+        assert resp.status_code == 400 and "正しくありません" in resp.json()["error"]
+    assert env.docs[TEST_EMAIL]["drive_export_target"] is None
+
+
+def test_a_drive_sign_in_failure_while_checking_the_folder_is_readable(client, env, monkeypatch):
+    import google.auth.exceptions
+    import requests
+
+    from app import google_drive
+
+    def refuse(email, scopes):
+        raise google.auth.exceptions.RefreshError("unauthorized_client")
+
+    monkeypatch.setattr(google_drive, "delegated_scoped_session", refuse)
+    client.put(f"{URL}/settings", json=body())
+    resp = client.put(f"{URL}/settings", json=body(password=None, driveExport=True, driveExportFolder={"id": "f9"}))
+    assert resp.status_code == 502 and "確かめられませんでした" in resp.json()["error"]
+
+    def unreachable(email, scopes):
+        raise requests.ConnectionError("network down")
+
+    monkeypatch.setattr(google_drive, "delegated_scoped_session", unreachable)
+    resp = client.put(f"{URL}/settings", json=body(password=None, driveExport=True, driveExportFolder={"id": "f9"}))
+    assert resp.status_code == 502 and "network down" in resp.json()["error"]

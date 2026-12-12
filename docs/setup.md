@@ -67,10 +67,10 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
    | スコープ | 使う場面 |
    | --- | --- |
    | `drive.readonly` | 選ばれたファイルの確認と雛形の取得、編集する PDF の読み込み、ファイル選択ダイアログに出す一覧（現況検査レポート作成ツールはこれだけで完結） |
-   | `drive` | PDF の Drive への保存（構造計算安全証明書・面材張り大壁の計算書に共通） |
+   | `drive` | PDF の Drive への保存（構造計算安全証明書・面材張り大壁の計算書に共通）。メールの取り込みツールの、書き出し先に選んだフォルダの確認（`drive` だけのセッションで行う） |
    | `documents` | 構造計算安全証明書の雛形（Google ドキュメント）のプレースホルダー置換 |
 
-   ※ 書き込みスコープは代理するユーザー本人の権限の範囲でしか効きません（本人が書けない場所へは保存できません）。PDF を保存するツールを使わない場合は `drive.readonly` だけの登録で構いません。**PDF を Drive へ保存するツール（構造計算安全証明書・面材張り大壁）を使うなら、`drive` と `documents` の両方を登録してください。** 書き込み用のトークンは 2 つのスコープをまとめて取るため（`google_drive.delegated_write_session`）、片方だけでは面材張り大壁の保存も失敗します（`documents` を実際に使うのは証明書の雛形の置換だけです）。
+   ※ 書き込みスコープは代理するユーザー本人の権限の範囲でしか効きません（本人が書けない場所へは保存できません）。PDF を保存するツールも、メールの取り込みツールの書き出し先のフォルダの指定も使わない場合は、`drive.readonly` だけの登録で構いません。**PDF を Drive へ保存するツール（構造計算安全証明書・面材張り大壁）を使うなら、`drive` と `documents` の両方を登録してください。** 書き込み用のトークンは 2 つのスコープをまとめて取るため（`google_drive.delegated_write_session`）、片方だけでは面材張り大壁の保存も失敗します（`documents` を実際に使うのは証明書の雛形の置換だけです）。
 
    **スコープを登録したのに HTTP 403 になる場合**: スコープ不足ではなく、GCP プロジェクトで API 自体が有効になっていない（`SERVICE_DISABLED`）ことがあります。特に Google Docs API は有効化を忘れやすいので、「2. GCP プロジェクト」の `gcloud services enable` に `docs.googleapis.com` が含まれているか確認してください。画面に出るエラーには Google からの応答がそのまま添えられるので、そちらでどちらの原因かを判別できます。
 
@@ -294,6 +294,7 @@ Hosting は `https://<サイトID>.firebaseapp.com` でも同じアプリを配�
 | `CANONICAL_HOST` | 本番のカスタムドメイン（例 `portal.example.com`）。`.web.app` へのアクセスをここへリダイレクトし、許可オリジンにも加える。未設定ならどちらも行わない | 本番 |
 | `FIRESTORE_DATABASE` | （任意）共有設定の Firestore データベース名。未設定なら既定の `(default)` | 本番 |
 | `MAIL_ARCHIVE_COPY_SA_EMAIL` / `MAIL_ARCHIVE_DELETE_SA_EMAIL` / `MAIL_ARCHIVE_SCHEDULER_SA_EMAIL` | （任意）メールの取り込みのコピー・削除のジョブと、Scheduler と起動専用のジョブの SA。3 つとも置いたときだけジョブと Scheduler を作る（「11. IMAP メール取り込みツール」） | 本番 |
+| `MAIL_ARCHIVE_EXPORT_SA_EMAIL` | （任意）直近のメールを Google ドライブへ書き出すジョブの SA。上の 3 つとあわせて置いたときだけ、書き出しのジョブを作り、起動専用のジョブの表に毎日の書き出しを足す（「11. IMAP メール取り込みツール」の「直近のメールの Google ドライブへの書き出し」） | 本番 |
 | `ANTHROPIC_FEDERATION_RULE_ID` / `ANTHROPIC_ORGANIZATION_ID` / `ANTHROPIC_SERVICE_ACCOUNT_ID` / `ANTHROPIC_WORKSPACE_ID` | PR エージェント（Claude）の WIF。値と作り方は[pr-review.md](pr-review.md) | PR エージェント |
 
 `CLERK_ISSUER` と `CLERK_AUTHORIZED_PARTIES` に対応する変数が無いのは、他の変数から導出しているためです（「ランタイム環境変数の出どころ」参照）。
@@ -568,3 +569,50 @@ gcloud scheduler jobs delete mail-archive-copy-weekly --location asia-northeast1
 
 * （推奨）IAM と管理 → 監査ログで Secret Manager の「データ読み取り」を有効にすると、パスワードを誰がいつ
   読んだかが残ります
+
+### 直近のメールの Google ドライブへの書き出し（任意）
+
+[直近のメールの書き出し](tools/imap-gmail-archive.md#直近のメールの-google-ドライブへの書き出し)を使うときだけ、上に加えて行います。
+書き出しのジョブは、ほかのジョブとは別のサービスアカウントで動かします（Drive 全体を扱う委任のスコープを、Gmail のスコープを持つジョブと分けるため）。
+
+```bash
+gcloud services enable drive.googleapis.com --project "$PROJECT_ID"
+gcloud iam service-accounts create mail-archive-export --project "$PROJECT_ID"
+EXPORT_SA=mail-archive-export@"$PROJECT_ID".iam.gserviceaccount.com
+
+# 代理トークン（Drive）に自分で署名する
+gcloud iam service-accounts add-iam-policy-binding "$EXPORT_SA" \
+  --member "serviceAccount:$EXPORT_SA" --role roles/iam.serviceAccountTokenCreator \
+  --project "$PROJECT_ID"
+# 設定を読み、結果を書く
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$EXPORT_SA" --role roles/datastore.user --condition None
+# IMAP のパスワードを読む（imap-password-- で始まるシークレットだけ）
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member "serviceAccount:$EXPORT_SA" --role roles/secretmanager.secretAccessor \
+  --condition "expression=resource.name.startsWith(\"projects/$PROJECT_NUMBER/secrets/imap-password--\"),title=imap-password-only"
+# デプロイ用 SA がジョブにこの SA を付けられるようにする
+gcloud iam service-accounts add-iam-policy-binding "$EXPORT_SA" \
+  --member "serviceAccount:$DEPLOY_SA" --role roles/iam.serviceAccountUser \
+  --project "$PROJECT_ID"
+```
+
+管理コンソールのドメイン全体の委任に、`mail-archive-export` のクライアント ID を
+`https://www.googleapis.com/auth/drive` **だけ**で登録します（Gmail のスコープは付けない）。
+利用者が画面で選んだフォルダに書くため、`drive.file` では足りません。`drive` はドメインの全員の Drive を読み書きできる
+権限なので、このクライアント ID はこのジョブの SA だけに使い、portal-api などがこの SA になりすませないこと（`serviceAccountUser`・
+`serviceAccountTokenCreator` を付けていないこと）を確かめます。
+
+最後にリポジトリ変数 `MAIL_ARCHIVE_EXPORT_SA_EMAIL` に `EXPORT_SA` のメールを置きます（上の 3 つの変数も要ります）。
+次の本番デプロイから、ジョブ `mail-archive-drive-export` と、それを起動する権限（Scheduler の SA。上と同じ）が、デプロイのたびに
+そろえられ、起動専用のジョブの表（`MAIL_ARCHIVE_TRIGGERS`）に毎日 6:00 JST の書き出しが足されます（Scheduler のジョブは足しません）。
+各利用者が画面の「直近のメールの Google ドライブへの書き出し」を「する」にすると、翌朝から書き出されます。
+書き出しをやめるときは、先に各利用者に書き出しを「しない」にしてもらい（または設定を消してもらい）、古いファイルが消え終わる
+まで（最後の書き出しから 7 日と 1 回）待ってから、変数を消して本番デプロイします。表から書き出しが外れ、起動されなくなります。
+先に変数を消すと、書き出したメールが利用者の Drive に残ったままになります（ジョブが起動されないので消えない）。
+変数を消した後も、設定を消した人の印（Firestore の `mail_archive/<メールアドレス>` で `removed` が true のもの）が残ることが
+あります。ジョブが動かないと消えないので、気になるときは手で消します。作ったジョブは
+残るので、要らなければ `gcloud run jobs delete mail-archive-drive-export --region asia-northeast1` で消します。
+portal-api に渡すジョブの名前（画面の「書き出し」を出すかどうかを決める）は、変数があればジョブのデプロイに失敗しても
+設定されます。その場合は、起動専用のジョブが 6:00 に書き出しを起動できず、実行が失敗として残ります。デプロイのログを見て直し、
+もう一度デプロイしてください。
