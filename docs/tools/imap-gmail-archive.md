@@ -275,6 +275,7 @@ Apple アカウントの設定の変更には使えず、利用者が `account.a
 | portal-api | シークレットの作成、版の追加・破棄、シークレットの削除（`secrets.create`・`versions.add`・`versions.destroy`・`secrets.delete`）。**版の読み取り（`versions.access`）は付けない** | カスタムロールにし、IAM の条件 `resource.name.startsWith("projects/<番号>/secrets/imap-password--")` で絞る（作成も含めて効く。下記） |
 | コピー・削除のジョブ | 版の読み取り（`roles/secretmanager.secretAccessor`） | 同じ条件で絞る |
 | デプロイ用 SA | シークレットの一覧と削除（プレビューの片付け） | 削除は同じ条件で絞る。一覧はプロジェクトに対して判定されるので絞れない（名前とラベルしか見えない） |
+| デプロイ用 SA（Scheduler） | Scheduler のジョブを読む・作る・変える（`cloudscheduler.jobs.get`・`create`・`update`）と、Scheduler の SA を付けること（`iam.serviceAccountUser`） | 消す・止める権限は付けない。ジョブを起動する権限（`run.invoker`）は、もともと持つ `run.admin` で付ける |
 
 * インターネットに面した portal-api は、**保存した後のパスワードを読めない**。画面にも返さない
 * 名前の条件は**シークレットの作成にも効きます**（作るシークレットの名前で判定される）。実際の GCP プロジェクトで、条件付きの
@@ -328,12 +329,15 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
   `python -m app.mail_archive.copy_job`・`delete_job`・`dry_run_job` で動かす
   （IMAP は Python 標準の `imaplib`。Gmail は Drive と同じ代理アクセスの仕組み `google_drive.delegated_scoped_session`）
 * `deploy.yml` が本番のデプロイのたびに、portal-api のイメージで 3 つのジョブ（`mail-archive-copy`・
-  `mail-archive-delete`・`mail-archive-dry-run`）を作り直す。リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL`
+  `mail-archive-delete`・`mail-archive-dry-run`）を作り直し、Scheduler のジョブ `mail-archive-copy-weekly` を作るか同じ設定に
+  そろえる。リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL`・`MAIL_ARCHIVE_SCHEDULER_SA_EMAIL`
   が無ければ作らない（このツールを使わない環境）
 * 1 回の実行で使う時間は 6 時間まで（環境変数 `MAIL_ARCHIVE_TIME_BUDGET_MINUTES` で変えられる）。
   タスクの時間の上限はそれより長い 7 時間
 * Cloud Scheduler（週 1 回、深夜）からはコピーのジョブだけを起動する（削除のジョブは、コピーのジョブか承認ボタンが、ドライランのジョブはドライランのボタンが起動する）。
-  Scheduler の設定は初回だけ手で行う（セットアップの 11.）
+  Scheduler のジョブと、ジョブを起動する権限（`run.invoker`）は、デプロイのたびに `deploy.yml` がそろえる。デプロイ用 SA には
+  Scheduler のジョブを読む・作る・変える権限だけを付け、消す・止める権限は付けない（ジョブの IAM の変更は、もともと持つ
+  `run.admin` に含まれる）
 * PR プレビューにはジョブを作らない（プレビューでは設定の保存と、接続の確認（フォルダごとの件数）までを試せる。保存したパスワードの
   シークレットは、PR を閉じたときに `preview-cleanup.yml` が消す）
 

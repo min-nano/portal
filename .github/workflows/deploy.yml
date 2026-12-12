@@ -71,6 +71,7 @@ jobs:
           PROJECT_ID: '${{ vars.PROJECT_ID }}'
           MAIL_ARCHIVE_COPY_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_COPY_SA_EMAIL }}'
           MAIL_ARCHIVE_DELETE_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_DELETE_SA_EMAIL }}'
+          MAIL_ARCHIVE_SCHEDULER_SA_EMAIL: '${{ vars.MAIL_ARCHIVE_SCHEDULER_SA_EMAIL }}'
         run: |
           # pk_test_ を誤って設定すると、本番が開発（テスト）インスタンスの
           # トークンを受け付けてしまう。本番インスタンスのキーであることを
@@ -109,12 +110,14 @@ jobs:
           if [ -n "$FIRESTORE_DATABASE" ]; then
             env_vars="$env_vars;FIRESTORE_DATABASE=$FIRESTORE_DATABASE"
           fi
-          # 任意。IMAP メール取り込みツールのジョブを使うときだけ、2 つのジョブの SA を
+          # 任意。IMAP メール取り込みツールのジョブを使うときだけ、2 つのジョブと Scheduler の SA を
           # リポジトリ変数に設定する（docs/setup.md「11. IMAP メール取り込みツール」）。
           # portal-api は承認ボタンで削除のジョブを起動するので、そのリソース名を渡す。
-          # 片方だけの設定は、ジョブが半分しか無い本番になるので止める。
-          if [ -n "$MAIL_ARCHIVE_COPY_SA_EMAIL" ] || [ -n "$MAIL_ARCHIVE_DELETE_SA_EMAIL" ]; then
-            .github/scripts/require-vars.sh MAIL_ARCHIVE_COPY_SA_EMAIL MAIL_ARCHIVE_DELETE_SA_EMAIL
+          # 一部だけの設定は、ジョブか定期実行が欠けた本番になるので止める。
+          if [ -n "$MAIL_ARCHIVE_COPY_SA_EMAIL" ] || [ -n "$MAIL_ARCHIVE_DELETE_SA_EMAIL" ] \
+              || [ -n "$MAIL_ARCHIVE_SCHEDULER_SA_EMAIL" ]; then
+            .github/scripts/require-vars.sh MAIL_ARCHIVE_COPY_SA_EMAIL MAIL_ARCHIVE_DELETE_SA_EMAIL \
+              MAIL_ARCHIVE_SCHEDULER_SA_EMAIL
             env_vars="$env_vars;MAIL_ARCHIVE_DELETE_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-delete"
             env_vars="$env_vars;MAIL_ARCHIVE_DRY_RUN_JOB=projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-dry-run"
             echo "MAIL_ARCHIVE_JOBS=true" >> "$GITHUB_ENV"
@@ -159,6 +162,8 @@ jobs:
           PROJECT_ID: '${{ vars.PROJECT_ID }}'
           COPY_SA: '${{ vars.MAIL_ARCHIVE_COPY_SA_EMAIL }}'
           DELETE_SA: '${{ vars.MAIL_ARCHIVE_DELETE_SA_EMAIL }}'
+          API_SA: '${{ vars.RUNTIME_SA_EMAIL }}'
+          SCHED_SA: '${{ vars.MAIL_ARCHIVE_SCHEDULER_SA_EMAIL }}'
           FIRESTORE_DATABASE: '${{ vars.FIRESTORE_DATABASE }}'
         run: |
           image="$(gcloud run services describe portal-api --region asia-northeast1 \
@@ -196,6 +201,19 @@ jobs:
             --task-timeout 7h --max-retries 0 \
             --set-env-vars "^;^$base;DWD_SERVICE_ACCOUNT_EMAIL=$DELETE_SA" \
             --quiet
+          # ジョブを起動する権限（run.invoker）もそろえる。削除のジョブは承認ボタン（portal-api）と
+          # コピーのジョブが、ドライランのジョブはドライランのボタン（portal-api）が、コピーのジョブは
+          # Scheduler が起動する。付け足すだけで、ほかのメンバーは外さない（同じものを付けても何も
+          # 変わらない）。ジョブの IAM の変更は、デプロイ用 SA の run.admin に含まれる。
+          invoker() {
+            gcloud run jobs add-iam-policy-binding "$1" --region asia-northeast1 \
+              --project "$PROJECT_ID" --member "serviceAccount:$2" --role roles/run.invoker \
+              --quiet >/dev/null
+          }
+          invoker mail-archive-delete "$API_SA"
+          invoker mail-archive-delete "$COPY_SA"
+          invoker mail-archive-dry-run "$API_SA"
+          invoker mail-archive-copy "$SCHED_SA"
       - name: Apply the Artifact Registry cleanup policy
         # ソースデプロイのイメージが溜まり続けないよう、リポジトリの
         # クリーンアップポリシーを artifact-registry/cleanup-policy.json の内容に
@@ -213,6 +231,40 @@ jobs:
             --policy artifact-registry/cleanup-policy.json \
             --no-dry-run \
             --quiet
+      - name: Set up the mail archive schedule
+        # コピーのジョブを週 1 回（月曜 3:00 JST）起動する Cloud Scheduler のジョブを、デプロイのたびに
+        # 無ければ作り、あれば下の設定にそろえる（手で作り忘れたり、ずれたりしないように）。
+        # 利用者ごとの間隔（1・2・4 週）はコピーのジョブが決めるので、頻度は週 1 回のまま。
+        # デプロイ用 SA には読む・作る・変える権限だけを付ける（消す・止めるは付けない）。
+        # update は指定した項目だけを変えるので、手で一時停止したジョブは止まったまま。
+        # Artifact Registry のクリーンアップポリシーの後に置き、ここで失敗してもそちらは当たるように
+        # する。逆にそちらが失敗してもここは行う（!cancelled()）。
+        if: ${{ !cancelled() && env.MAIL_ARCHIVE_JOBS == 'true' }}
+        env:
+          PROJECT_ID: '${{ vars.PROJECT_ID }}'
+          SCHED_SA: '${{ vars.MAIL_ARCHIVE_SCHEDULER_SA_EMAIL }}'
+        run: |
+          err="$(mktemp)"
+          if gcloud scheduler jobs describe mail-archive-copy-weekly --location asia-northeast1 \
+              --project "$PROJECT_ID" --format='value(name)' >/dev/null 2>"$err"; then
+            verb=update
+          elif grep -q NOT_FOUND "$err"; then
+            verb=create
+          else
+            cat "$err"
+            echo "::error::Scheduler のジョブ mail-archive-copy-weekly を確かめられませんでした"
+            exit 1
+          fi
+          gcloud scheduler jobs "$verb" http mail-archive-copy-weekly \
+            --location asia-northeast1 \
+            --project "$PROJECT_ID" \
+            --schedule "0 3 * * 1" \
+            --time-zone "Asia/Tokyo" \
+            --http-method POST \
+            --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-copy:run" \
+            --oauth-service-account-email "$SCHED_SA" \
+            --quiet
+          rm -f "$err"
 
   deploy-frontend:
     name: Firebase Hosting + Firestore rules
