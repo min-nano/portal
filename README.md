@@ -14,6 +14,7 @@
 | [小規模木造建築物 必要壁量 計算ツール](docs/tools/wall-quantity-calculator.md) | 日本住宅・木材技術センターの表計算ツールに記入した Excel を作る |
 | [PDF 結合ツール](docs/tools/pdf-book-merger.md) | PDF をいくつも 1 つに結合して確かめる |
 | [リモート検査 案内メール作成ツール](docs/tools/remote-inspection-mail.md) | Teams 会議を作り、Drive の雛形から案内メールの作成画面を開く |
+| [メールの取り込み](docs/tools/imap-gmail-archive.md) | iCloud などの IMAP の送信済みとアーカイブを、本人の Gmail へ移す |
 
 これから作るものは [docs/plans/roadmap.md](docs/plans/roadmap.md) にあります。
 
@@ -143,4 +144,3 @@ npm install && npm run dev
 | [docs/plans/contract-formatter.md](docs/plans/contract-formatter.md) | 見積書・契約書等 作成ツールの設計（未実装） |
 | [docs/plans/external-resources.md](docs/plans/external-resources.md) | 事務所オリジナルの係数とロジックを Drive から差し込む仕組み（未実装） |
 | [docs/plans/shared-logic.md](docs/plans/shared-logic.md) | 共通のロジックを寄せる作業の残り |
-| [docs/plans/imap-gmail-archive.md](docs/plans/imap-gmail-archive.md) | IMAP のメール（送信済み・アーカイブ）を Gmail へ移すツールの設計（未実装） |

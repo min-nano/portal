@@ -9,6 +9,7 @@
 """
 
 from .excel_report_formatter import TOOL as excel_report_formatter
+from .imap_gmail_archive import TOOL as imap_gmail_archive
 from .pdf_book_merger import TOOL as pdf_book_merger
 from .remote_inspection_mail import TOOL as remote_inspection_mail
 from .structural_cert_formatter import TOOL as structural_cert_formatter
@@ -22,4 +23,5 @@ TOOLS = (
     wall_quantity_calculator,
     pdf_book_merger,
     remote_inspection_mail,
+    imap_gmail_archive,
 )

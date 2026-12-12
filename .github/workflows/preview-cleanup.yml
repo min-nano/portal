@@ -6,6 +6,8 @@ name: Preview cleanup
 #   Cloud Run        : サービス portal-api-pr-<番号>
 #   Artifact Registry: そのサービスのソースデプロイで積まれたイメージ
 #   Firestore        : preview-channels/pr-<番号> 配下
+#   Secret Manager   : ラベル portal-channel=pr-<番号> のシークレット（IMAP メール取り込みツールの
+#                      パスワード。プレビューで設定を保存したときだけできる）
 #
 # 削除対象はいずれも preview-channels / pr-<番号> という命名に閉じている。
 # 本番の共有設定は static-channels 配下にあり、このワークフローがどう壊れても
@@ -207,3 +209,24 @@ jobs:
             --recursive \
             --force \
             --project '${{ vars.PROJECT_ID }}'
+      - name: Delete preview IMAP passwords in Secret Manager
+        # IMAP メール取り込みツールのパスワードは、チャンネルごとのシークレット
+        # （imap-password--pr-<番号>--…。ラベル portal-channel=pr-<番号>）に置く。
+        # Secret Manager の API を有効にしていないプロジェクト（このツールを使わない）では、
+        # シークレットがもともと無いので正常として続ける。権限不足などは失敗にする。
+        run: |
+          if ! out="$(gcloud secrets list --project '${{ vars.PROJECT_ID }}' \
+              --filter="labels.portal-channel=pr-$PR AND labels.portal-tool=imap-gmail-archive" \
+              --format='value(name.basename())' 2>&1)"; then
+            if grep -qiE 'SERVICE_DISABLED|has not been used|is disabled' <<<"$out"; then
+              echo "$out"
+              echo "Secret Manager を使っていないので、消すものはありません（正常）"
+              exit 0
+            fi
+            echo "$out"
+            echo "::error::Secret Manager のシークレットを一覧できませんでした"
+            exit 1
+          fi
+          for name in $out; do
+            gcloud secrets delete "$name" --project '${{ vars.PROJECT_ID }}' --quiet
+          done

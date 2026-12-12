@@ -198,6 +198,8 @@ backend/                      # Cloud Run サービス (FastAPI)
   app/tools/<ツール名>.py      # ツールごとの API ルーター（/api/tools/<id>/**）
   app/tools/pdf_book_merger.py # Drive の PDF を確かめ、読み取り専用の代理トークンを渡す（中身は通さない）
   app/tools/remote_inspection_mail.py # 案内文の雛形・読み取りの設定（テキストへの書き出し）・Microsoft の設定・Teams 会議の作成
+  app/tools/imap_gmail_archive.py # メールの取り込みの設定・接続の確認・削除の承認
+  app/mail_archive/           # メールの取り込みの IMAP・Gmail・Secret Manager と、2 つの Cloud Run ジョブの入口
   app/clerk_auth.py           # Clerk JWT 検証
   app/google_drive.py         # 代理トークン・Drive API
   app/doc_text.py             # Google ドキュメントの HTML 書き出しを、段落ごとに 1 行のテキストに

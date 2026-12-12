@@ -1,0 +1,25 @@
+/* メールの取り込み にしか出てこない形。
+ *
+ * 骨組み（styles/layout.css）と部品（styles/components.css）で足りるものは
+ * ここには書かない。色・余白・字送りは必ず styles/tokens.css の変数を使う。 */
+
+/* IMAP のフォルダ 1 つにつき 1 行（名前と、Gmail での扱いの選択）。 */
+.archive-folders {
+  display: grid;
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+
+.archive-folder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin: 0;
+}
+
+.archive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}

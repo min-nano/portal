@@ -15,6 +15,7 @@ import timberPanelShearCalculator from './src/timber-panel-shear-calculator/tool
 import wallQuantityCalculator from './src/wall-quantity-calculator/tool.js';
 import pdfBookMerger from './src/pdf-book-merger/tool.js';
 import remoteInspectionMail from './src/remote-inspection-mail/tool.js';
+import imapGmailArchive from './src/imap-gmail-archive/tool.js';
 
 export default [
   excelReportFormatter,
@@ -23,4 +24,5 @@ export default [
   wallQuantityCalculator,
   pdfBookMerger,
   remoteInspectionMail,
+  imapGmailArchive,
 ];

@@ -212,6 +212,16 @@ def delegated_write_session(user_email: str) -> AuthorizedSession:
     )
 
 
+def delegated_scoped_session(user_email: str, scopes: list[str]) -> AuthorizedSession:
+    """user_email の代理で、scopes を持つセッション（Drive 以外の Workspace の API 用）。
+
+    IMAP メール取り込みツールのジョブが Gmail を呼ぶのに使う（mail_archive/gmail.py）。
+    署名するのは、そのジョブのサービスアカウント（ADC）で、委任のスコープも
+    そのサービスアカウントのクライアント ID に登録したものだけが効く。
+    """
+    return AuthorizedSession(_cached_credentials(list(scopes), subject=user_email))
+
+
 def _escape_query_value(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
