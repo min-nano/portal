@@ -14,7 +14,6 @@ import { connectHelpTips } from '../components/index.js';
 import { startPage } from '../page-start.js';
 import { apiGet, apiSendJson } from '../api.js';
 import {
-  ICLOUD_HOST,
   approveState,
   buildPayload,
   describeCopy,
@@ -189,9 +188,6 @@ async function approve() {
 }
 
 async function prepare() {
-  $('icloudBtn').addEventListener('click', () => {
-    $('host').value = ICLOUD_HOST;
-  });
   $('checkBtn').addEventListener('click', () => busy($('checkBtn'), checkConnection));
   $('saveBtn').addEventListener('click', () => busy($('saveBtn'), save));
   $('removeBtn').addEventListener('click', () => busy($('removeBtn'), remove));

@@ -3,8 +3,6 @@
 // 画面（main.js）はこれを呼んで DOM に書くだけにする。サーバーの応答の形は
 // backend/app/tools/imap_gmail_archive.py の _view。
 
-export const ICLOUD_HOST = 'imap.mail.me.com';
-
 /** 画面に出す時間帯（利用者はみな日本）。 */
 const TOKYO_OFFSET_MINUTES = 9 * 60;
 

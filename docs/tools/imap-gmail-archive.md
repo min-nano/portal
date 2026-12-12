@@ -49,7 +49,7 @@ mail-archive-delete（Cloud Run ジョブ。画面の承認ボタンからも起
 
 | 項目 | 内容 |
 | --- | --- |
-| IMAP サーバー | ホスト名とポート（993・TLS のみ）。「iCloud」を選ぶと `imap.mail.me.com:993` が入る |
+| IMAP サーバー | ホスト名（993 番・TLS のみ）。どの IMAP サーバーでも同じように入れる（iCloud なら `imap.mail.me.com`） |
 | ユーザー名 | iCloud なら `@icloud.com` のアドレス |
 | パスワード | **アプリ用パスワード**（iCloud は Apple アカウントの「App 用パスワード」）。保存後は画面に出さず「設定済み」とだけ表示。変えるときは入れ直す |
 | 取り込むフォルダ | IMAP のフォルダごとに、Gmail での扱いを「送信済み」か「すべてのメール（アーカイブ）」から選ぶ。`SPECIAL-USE`（`\Sent`・`\Archive`）を名乗るフォルダを初期値にする（iCloud は「Sent Messages」「Archive」） |

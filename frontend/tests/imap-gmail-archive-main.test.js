@@ -99,15 +99,15 @@ afterEach(() => {
 });
 
 describe('はじめての設定', () => {
-  it('iCloud のボタンでホスト名が入り、接続を確かめるとフォルダが出る', async () => {
+  it('接続を確かめるとフォルダが出る', async () => {
     await open();
     expect(mocks.api).toHaveBeenCalledWith(`${API}/settings`);
     expect($('resultCard').hidden).toBe(true);
     expect($('removeBtn').hidden).toBe(true);
     expect($('foldersHint').hidden).toBe(false);
 
-    await click('icloudBtn');
-    expect($('host').value).toBe('imap.mail.me.com');
+    expect($('host').placeholder).toBe('imap.example.com');
+    $('host').value = 'imap.mail.me.com';
     $('username').value = 'me@icloud.com';
     $('password').value = 'app-pass';
     mocks.send.mockResolvedValueOnce({ folders: FOLDERS });

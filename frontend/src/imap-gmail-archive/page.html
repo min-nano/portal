@@ -6,69 +6,75 @@
 
 <form id="archiveForm" onsubmit="return false;" autocomplete="off">
   <section class="card">
-    <h3>1. IMAP の接続</h3>
-    <div class="field">
-      <label for="host">IMAP サーバー</label>
-      <div class="field-row">
-        <input type="text" id="host" spellcheck="false" placeholder="imap.mail.me.com">
-        <button type="button" class="secondary" id="icloudBtn">iCloud</button>
+    <!-- 「?」は欄の横ではなく見出しに置く（欄の横だと、狭い画面で欄が潰れる）。 -->
+    <h3 class="help-host">
+      1. IMAP の接続
+      <span class="help">
+        <button type="button" class="help-btn" aria-label="アプリ用パスワードの説明" aria-expanded="false" aria-controls="helpPassword">?</button>
+        <span class="help-body" id="helpPassword">メールのサービスにログインするパスワードではなく、サービスの設定で作る「アプリ用パスワード」を入れます（iCloud なら Apple アカウントの設定 account.apple.com の「App 用パスワード」）。保存したパスワードは画面には出さず、ポータルのサーバーも読めない場所（Secret Manager）にしまい、取り込みのジョブだけが読みます。アプリ用パスワードは、いつでもサービスの設定で取り消せます。</span>
+      </span>
+    </h3>
+    <div class="field-grid">
+      <div class="field">
+        <label for="host">IMAP サーバー</label>
+        <div class="field-row"><input type="text" id="host" spellcheck="false" placeholder="imap.example.com"></div>
+      </div>
+      <div class="field">
+        <label for="username">ユーザー名</label>
+        <div class="field-row"><input type="text" id="username" spellcheck="false" autocomplete="off"></div>
+      </div>
+      <div class="field">
+        <label for="password">アプリ用パスワード</label>
+        <div class="field-row"><input type="password" id="password" autocomplete="new-password"></div>
+        <p class="hint" id="passwordHint"></p>
       </div>
     </div>
-    <div class="field">
-      <label for="username">ユーザー名</label>
-      <div class="field-row"><input type="text" id="username" spellcheck="false" autocomplete="off"></div>
+    <div class="archive-actions">
+      <button type="button" class="secondary" id="checkBtn">接続を確かめる</button>
     </div>
-    <div class="field help-host">
-      <label for="password">アプリ用パスワード</label>
-      <div class="field-row">
-        <input type="password" id="password" autocomplete="new-password">
-        <span class="help">
-          <button type="button" class="help-btn" aria-label="アプリ用パスワードの説明" aria-expanded="false" aria-controls="helpPassword">?</button>
-          <span class="help-body" id="helpPassword">Apple アカウントのパスワードではなく、Apple アカウントの設定（account.apple.com）の「App 用パスワード」で作ったパスワードを入れます。保存したパスワードは画面には出さず、ポータルのサーバーも読めない場所（Secret Manager）にしまい、取り込みのジョブだけが読みます。いつでも Apple アカウントの設定で取り消せます。</span>
-        </span>
-      </div>
-      <p class="hint" id="passwordHint"></p>
-    </div>
-    <button type="button" class="secondary" id="checkBtn">接続を確かめる</button>
   </section>
 
   <section class="card">
     <h3>2. 取り込むフォルダ</h3>
     <p class="hint" id="foldersHint">接続を確かめると、IMAP のフォルダが出ます。</p>
     <div id="folders" class="archive-folders"></div>
-    <div class="field">
-      <label for="trash">IMAP のゴミ箱</label>
-      <div class="field-row"><select id="trash"></select></div>
-      <p class="hint">Gmail に取り込めたと確かめたメールは、このフォルダへ移します（iCloud は 30 日で空にします）。</p>
+    <div class="field-grid">
+      <div class="field">
+        <label for="trash">IMAP のゴミ箱</label>
+        <div class="field-row"><select id="trash"></select></div>
+        <p class="hint">Gmail に取り込めたと確かめたメールは、このフォルダへ移します（サーバーによっては、一定の日数で空にします）。</p>
+      </div>
     </div>
   </section>
 
   <section class="card">
     <h3>3. 動かし方</h3>
-    <div class="field">
-      <label for="ageDays">何日より古いメールを取り込むか</label>
-      <div class="field-row">
-        <input type="number" id="ageDays" inputmode="numeric" min="7" max="3650" step="1" value="30">
-        <span class="unit">日</span>
+    <div class="field-grid">
+      <div class="field">
+        <label for="ageDays">何日より古いメールを取り込むか</label>
+        <div class="field-row">
+          <input type="number" id="ageDays" inputmode="numeric" min="7" max="3650" step="1" value="30">
+          <span class="unit">日</span>
+        </div>
       </div>
-    </div>
-    <div class="field">
-      <label for="intervalWeeks">コピーの間隔</label>
-      <div class="field-row">
-        <select id="intervalWeeks">
-          <option value="1">毎週</option>
-          <option value="2">2 週ごと</option>
-          <option value="4" selected>4 週ごと</option>
-        </select>
+      <div class="field">
+        <label for="intervalWeeks">コピーの間隔</label>
+        <div class="field-row">
+          <select id="intervalWeeks">
+            <option value="1">毎週</option>
+            <option value="2">2 週ごと</option>
+            <option value="4" selected>4 週ごと</option>
+          </select>
+        </div>
       </div>
-    </div>
-    <div class="field">
-      <label for="deleteMode">IMAP からの削除</label>
-      <div class="field-row">
-        <select id="deleteMode">
-          <option value="manual" selected>手動（コピーの結果を見てから承認する）</option>
-          <option value="auto">コピーの直後に自動</option>
-        </select>
+      <div class="field">
+        <label for="deleteMode">IMAP からの削除</label>
+        <div class="field-row">
+          <select id="deleteMode">
+            <option value="manual" selected>手動（コピーの結果を見てから承認する）</option>
+            <option value="auto">コピーの直後に自動</option>
+          </select>
+        </div>
       </div>
     </div>
     <div class="archive-actions">

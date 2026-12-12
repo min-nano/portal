@@ -18,8 +18,10 @@
   margin: 0;
 }
 
+/* カードの終わりのボタンの行。上の欄や文との間をどのカードでもそろえる。 */
 .archive-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-2);
+  margin-top: var(--s-4);
 }
