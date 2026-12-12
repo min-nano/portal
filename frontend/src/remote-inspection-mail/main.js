@@ -42,7 +42,7 @@ import {
   splitDateTime,
   toText,
 } from './value-types.js';
-import { eventTimes } from './teams.js';
+import { eventTimes, isShortJoinUrl } from './teams.js';
 
 const TOOL_ID = 'remote-inspection-mail';
 const TOOL_API = `/api/tools/${TOOL_ID}`;
@@ -64,10 +64,12 @@ const state = {
   // 会議 ID の読み直しの世代。会議を作り直したり、別のページを読んだりしたら進め、
   // 前の読み直しを止める。
   watch: 0,
+  // 作った会議の自動レコーディングの結果（Teams 会議の欄の知らせの後ろに付ける）。
+  recordingNote: '',
 };
 
-// Teams は会議 ID とパスコードを、予定を作ってから 1〜2 分後に予定の本文へ書き込む。
-// それまで、この間隔・回数で予定を読み直す。
+// Teams は会議 ID・パスコードと新しい形の短いリンクを、予定を作ってから 1〜2 分後に
+// 予定の本文へ書き込む。それまで、この間隔・回数で予定を読み直す。
 const MEETING_POLL_MS = 10000;
 const MEETING_POLL_TRIES = 30;
 
@@ -431,6 +433,7 @@ function clearMeeting() {
   });
   state.meetingCreated = false;
   state.watch += 1;
+  state.recordingNote = '';
   $('teamsStatus').textContent = '';
 }
 
@@ -649,6 +652,18 @@ function eventContent() {
     : composeEvent(state.templateText, resolve);
 }
 
+/** Teams 会議の欄の知らせ。自動レコーディングの結果を後ろに付ける。 */
+function teamsStatus(text) {
+  $('teamsStatus').textContent = [text, state.recordingNote].filter(Boolean).join('');
+}
+
+function recordingNote(meeting) {
+  if (meeting.recordAutomatically) return '自動レコーディングを入れました。';
+  return meeting.recordingError
+    ? `自動レコーディングは入れられなかったので、Teams の会議オプションで入れてください（${meeting.recordingError}）。`
+    : '';
+}
+
 async function createMeeting() {
   const slot = meetingTimes(state.values, state.overrides);
   const parts = splitDateTime(slot.start) || {};
@@ -699,13 +714,20 @@ async function createMeeting() {
     $('passcode').value = meeting.passcode;
     state.meetingCreated = true;
     state.watch += 1;
+    state.recordingNote = recordingNote(meeting);
     showMessage('', '#333');
     updateMail();
     if (meeting.meetingId) {
-      status.textContent = 'あなたの予定表に Teams 会議を作りました。';
+      teamsStatus('あなたの予定表に Teams 会議を作りました。');
+      // 会議 ID とパスコードはオンライン会議から読めた。リンクが古い（長い）形なら、
+      // 短いリンクが本文に書き込まれるのを、知らせを変えずに待つ。
+      if (!isShortJoinUrl(meeting.joinUrl)) {
+        watchMeeting(meeting.eventId, meeting.joinUrl, state.watch, true);
+      }
     } else {
-      status.textContent =
-        'あなたの予定表に Teams 会議を作りました。会議 ID とパスコードは、Teams が予定に書き込むのを待っています（1〜2 分）…';
+      teamsStatus(
+        'あなたの予定表に Teams 会議を作りました。会議 ID とパスコードは、Teams が予定に書き込むのを待っています（1〜2 分）…'
+      );
       watchMeeting(meeting.eventId, meeting.joinUrl, state.watch);
     }
   } catch (error) {
@@ -719,11 +741,11 @@ async function createMeeting() {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * 作った予定を読み直し、会議 ID とパスコードが書き込まれたら欄に入れる。
- * 利用者が自分で書き換えた欄は上書きしない。
+ * 作った予定を読み直し、会議 ID とパスコード（と短いリンク）が書き込まれたら欄に入れる。
+ * 利用者が自分で書き換えた欄は上書きしない。linkOnly は、会議 ID とパスコードは
+ * もう入っていて、短いリンクだけを待つとき（読めなくても知らせない。長いリンクでも入れる）。
  */
-async function watchMeeting(eventId, joinUrl, watch) {
-  const status = $('teamsStatus');
+async function watchMeeting(eventId, joinUrl, watch, linkOnly = false) {
   for (let i = 0; i < MEETING_POLL_TRIES; i++) {
     await sleep(MEETING_POLL_MS);
     if (state.watch !== watch) return;
@@ -732,7 +754,11 @@ async function watchMeeting(eventId, joinUrl, watch) {
       meeting = await apiGet(`${TOOL_API}/meeting?eventId=${encodeURIComponent(eventId)}`);
     } catch (error) {
       if (state.watch !== watch) return;
-      status.textContent = `あなたの予定表に Teams 会議を作りました。会議 ID とパスコードを読めなかったので、Outlook の予定から写してください（${error.message}）`;
+      // 短いリンクだけを待っているなら、一度の失敗ではやめない（知らせもしない）。
+      if (linkOnly) continue;
+      teamsStatus(
+        `あなたの予定表に Teams 会議を作りました。会議 ID とパスコードを読めなかったので、Outlook の予定から写してください（${error.message}）。`
+      );
       return;
     }
     if (state.watch !== watch) return;
@@ -740,15 +766,21 @@ async function watchMeeting(eventId, joinUrl, watch) {
       if ($('joinUrl').value === joinUrl) $('joinUrl').value = meeting.joinUrl;
       if (!$('meetingId').value) $('meetingId').value = meeting.meetingId;
       if (!$('passcode').value) $('passcode').value = meeting.passcode;
-      status.textContent = meeting.passcode
-        ? 'あなたの予定表に Teams 会議を作り、会議 ID とパスコードを入れました。'
-        : 'あなたの予定表に Teams 会議を作り、会議 ID を入れました（パスコードの無い会議です）。';
+      if (!linkOnly) {
+        teamsStatus(
+          meeting.passcode
+            ? 'あなたの予定表に Teams 会議を作り、会議 ID とパスコードを入れました。'
+            : 'あなたの予定表に Teams 会議を作り、会議 ID を入れました（パスコードの無い会議です）。'
+        );
+      }
       updateMail();
       return;
     }
   }
-  status.textContent =
-    'あなたの予定表に Teams 会議を作りました。会議 ID とパスコードがまだ届かないので、Outlook の予定から写してください。';
+  if (linkOnly) return;
+  teamsStatus(
+    'あなたの予定表に Teams 会議を作りました。会議 ID とパスコードがまだ届かないので、Outlook の予定から写してください。'
+  );
 }
 
 // --- 初期化 -----------------------------------------------------------------

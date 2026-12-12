@@ -14,6 +14,11 @@ client_assertion にして、クライアント資格情報フローでアプリ
 アプリの権限は、そのままでは組織の全員の予定表に届く。どのメールボックスに
 届くかは、Exchange Online の「RBAC for Applications」（管理スコープ）で検査を
 担当する人のグループに絞る（docs/tools/remote-inspection-mail.md）。
+
+作った会議（オンライン会議）に自動レコーディングを入れ、会議 ID とパスコードを
+読むのには、オンライン会議の API を使う。こちらは Entra ID の
+OnlineMeetings.ReadWrite.All（アプリケーション）を、Teams の
+「アプリケーション アクセス ポリシー」で同じグループに絞る。
 """
 
 import base64
@@ -22,7 +27,7 @@ import json
 import re
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 import google.auth.exceptions
 import requests
@@ -146,6 +151,27 @@ def forget_tokens() -> None:
         _TOKENS.clear()
 
 
+def _send(
+    token: str,
+    method: str,
+    path: str,
+    body: dict | None,
+    headers: dict | None,
+    forget_on: tuple[int, ...] = (401, 403),
+) -> requests.Response:
+    """Graph を呼んで応答を返す。forget_on の状態で断られたら、使い回しのトークンを捨てる。"""
+    resp = requests.request(
+        method,
+        f"{GRAPH}{path}",
+        headers={"Authorization": f"Bearer {token}", **(headers or {})},
+        json=body,
+        timeout=_TIMEOUT,
+    )
+    if resp.status_code in forget_on:
+        forget_tokens()
+    return resp
+
+
 def _graph(
     token: str,
     method: str,
@@ -158,13 +184,7 @@ def _graph(
 ) -> dict:
     """Graph を呼ぶ。created は、予定をもう作った後の呼び出しか（失敗の伝え方が変わる）。"""
     try:
-        resp = requests.request(
-            method,
-            f"{GRAPH}{path}",
-            headers={"Authorization": f"Bearer {token}", **(headers or {})},
-            json=body,
-            timeout=_TIMEOUT,
-        )
+        resp = _send(token, method, path, body, headers)
     except requests.RequestException as exc:
         raise GraphError(
             f"{doing}の途中で、Microsoft との通信が切れました。予定ができているかもしれないので、"
@@ -172,8 +192,6 @@ def _graph(
         ) from exc
     if resp.ok:
         return resp.json()
-    if resp.status_code in (401, 403):
-        forget_tokens()
     code, detail = _error_detail(resp)
     if created:
         raise GraphError(
@@ -222,13 +240,17 @@ def meeting_from_body(content: str) -> dict | None:
     }
 
 
+def _event_join_url(event: dict) -> str:
+    """予定の会議リンク（古い形）。オンライン会議を探すのにも使う。"""
+    return (event.get("onlineMeeting") or {}).get("joinUrl") or ""
+
+
 def _meeting(event: dict) -> dict:
     """予定から会議の情報を取り出す。本文に案内があればそれを、無ければリンクだけ。"""
     found = meeting_from_body(str((event.get("body") or {}).get("content") or ""))
     if found:
         return found
-    join_url = (event.get("onlineMeeting") or {}).get("joinUrl") or ""
-    return {"joinUrl": join_url, "meetingId": "", "passcode": ""}
+    return {"joinUrl": _event_join_url(event), "meetingId": "", "passcode": ""}
 
 
 def _event_path(mailbox: str, event_id: str = "") -> str:
@@ -236,9 +258,8 @@ def _event_path(mailbox: str, event_id: str = "") -> str:
     return f"{path}/{quote(event_id, safe='')}" if event_id else path
 
 
-def read_teams_meeting(token: str, mailbox: str, event_id: str) -> dict:
-    """作った予定を読み直し、会議の情報を返す（会議 ID・パスコードはまだ空のこともある）。"""
-    event = _graph(
+def _read_event(token: str, mailbox: str, event_id: str) -> dict:
+    return _graph(
         token,
         "GET",
         f"{_event_path(mailbox, event_id)}?$select=onlineMeeting,body",
@@ -247,7 +268,109 @@ def read_teams_meeting(token: str, mailbox: str, event_id: str) -> dict:
         # 本文は文字で受け取る。HTML だと見出しと値のあいだにタグや &nbsp; が入ることがある。
         headers={"Prefer": 'outlook.body-content-type="text"'},
     )
-    return _meeting(event)
+
+
+def read_teams_meeting(token: str, mailbox: str, event_id: str) -> dict:
+    """作った予定を読み直し、会議の情報を返す（会議 ID・パスコードはまだ空のこともある）。"""
+    return _meeting(_read_event(token, mailbox, event_id))
+
+
+# --- オンライン会議（自動レコーディング・会議 ID とパスコード） ---------------
+
+_OBJECT_ID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+
+
+def _organizer_id(join_url: str) -> str:
+    """予定の会議リンク（古い形）の context にある、主催者のオブジェクト ID。
+
+    オンライン会議の API は、利用者をオブジェクト ID で指す（公式の説明はアドレスに
+    触れていないので、アドレスでは指さない）。会議リンクに入っている主催者の ID を
+    使えば、ID を引くための権限（User.Read.All）が要らない。予定は本人の予定表に
+    作るので、主催者は本人。
+    """
+    for context in parse_qs(urlsplit(join_url).query).get("context", []):
+        try:
+            oid = json.loads(context).get("Oid")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(oid, str) and _OBJECT_ID.fullmatch(oid):
+            return oid
+    return ""
+
+
+class _MeetingSetupError(Exception):
+    """オンライン会議の読み出し・更新の失敗（会議の作成そのものは成功している）。"""
+
+
+class _MeetingNotYet(_MeetingSetupError):
+    """オンライン会議がまだ見つからない（予定を作った直後。少し待てば見つかることがある）。"""
+
+
+def _online_meeting_call(token: str, method: str, path: str, body: dict | None = None) -> dict:
+    try:
+        # 403 ではトークンを捨てない。アクセス ポリシーがまだ無い間は毎回 403 になるが、
+        # 予定表の権限は効いているので、そのたびにトークンを取り直すことはない。
+        resp = _send(token, method, path, body, None, forget_on=(401,))
+    except requests.RequestException as exc:
+        raise _MeetingSetupError("Microsoft との通信が切れました") from exc
+    if resp.ok:
+        return resp.json()
+    code, detail = _error_detail(resp)
+    reason = f"HTTP {resp.status_code}{f': {detail or code}' if detail or code else ''}"
+    if resp.status_code == 404:
+        raise _MeetingNotYet(f"オンライン会議が見つかりません（{reason}）")
+    if resp.status_code == 403:
+        raise _MeetingSetupError(
+            "ポータルのアプリが、あなたのオンライン会議を変えられません（Entra ID の"
+            " OnlineMeetings.ReadWrite.All・Teams のアプリケーション アクセス ポリシー・"
+            f"録画を許す会議ポリシーを管理者に確かめてもらってください。{reason}）"
+        )
+    raise _MeetingSetupError(reason)
+
+
+def _find_online_meeting(token: str, path: str, join_url: str, retries: int, delay: float) -> dict:
+    """会議リンクでオンライン会議を探す。予定を作った直後は見つからないことがあるので、待って探し直す。"""
+    query = quote("JoinWebUrl eq '{}'".format(join_url.replace("'", "''")), safe="")
+    for attempt in range(retries + 1):
+        if attempt:
+            time.sleep(delay)
+        try:
+            found = _online_meeting_call(token, "GET", f"{path}?$filter={query}").get("value")
+        except _MeetingNotYet as exc:
+            missing = str(exc)
+            continue
+        if found:
+            return found[0]
+        missing = "オンライン会議が見つかりません"
+    raise _MeetingSetupError(missing)
+
+
+def setup_online_meeting(token: str, join_url: str, *, retries: int = 4, delay: float = 1.5) -> dict:
+    """予定の会議（オンライン会議）に自動レコーディングを入れ、会議 ID とパスコードを返す。
+
+    予定（event）には自動レコーディングの項目が無いので、会議リンクでオンライン会議を
+    探して更新する。失敗しても会議はもうできているので、例外にせず理由を返す
+    （画面が知らせ、会議 ID とパスコードは予定の本文から読む従来の方法に戻る）。
+    """
+    result = {"meetingId": "", "passcode": "", "recordAutomatically": False, "recordingError": ""}
+    try:
+        user = _organizer_id(join_url)
+        if not user:
+            raise _MeetingSetupError("会議リンクから主催者が分かりません")
+        path = f"/users/{user}/onlineMeetings"
+        meeting = _find_online_meeting(token, path, join_url, retries, delay)
+        settings = meeting.get("joinMeetingIdSettings") or {}
+        result["meetingId"] = str(settings.get("joinMeetingId") or "")
+        result["passcode"] = str(settings.get("passcode") or "")
+        if not meeting.get("recordAutomatically"):
+            meeting_id = quote(str(meeting.get("id") or ""), safe="")
+            if not meeting_id:
+                raise _MeetingSetupError("オンライン会議の ID がありません")
+            _online_meeting_call(token, "PATCH", f"{path}/{meeting_id}", {"recordAutomatically": True})
+        result["recordAutomatically"] = True
+    except _MeetingSetupError as exc:
+        result["recordingError"] = str(exc)
+    return result
 
 
 TIME_ZONE = "Tokyo Standard Time"
@@ -269,9 +392,12 @@ def create_teams_meeting(
 
     出席者は入れない（入れると Outlook が招待を自動で送る。案内は利用者が
     メールの作成画面から自分で送る）。予定を作った直後は会議のリンクが
-    まだ付いていないことがあるので、少し待って読み直す。会議 ID とパスコードは
-    Teams が 1〜2 分後に本文へ書き込むので、たいていはまだ空で、画面が
-    read_teams_meeting で後から読み直す。
+    まだ付いていないことがあるので、少し待って読み直す。
+
+    リンクが付いたら、オンライン会議に自動レコーディングを入れ、会議 ID と
+    パスコードを読む（setup_online_meeting）。それができなかったときの会議 ID と
+    パスコードは、Teams が 1〜2 分後に本文へ書き込むのを、画面が read_teams_meeting で
+    読み直す。新しい形の短いリンクも本文にしか無いので、画面はそのためにも読み直す。
     """
     created = _graph(
         token,
@@ -290,15 +416,25 @@ def create_teams_meeting(
             **({"transactionId": transaction_id} if transaction_id else {}),
         },
     )
-    meeting = _meeting(created)
+    event = created
     for _ in range(retries):
-        if meeting["joinUrl"]:
+        if _event_join_url(event):
             break
         time.sleep(delay)
-        meeting = read_teams_meeting(token, mailbox, created["id"])
+        event = _read_event(token, mailbox, created["id"])
+    meeting = _meeting(event)
     if not meeting["joinUrl"]:
         raise GraphError(
             "予定は作りましたが、Teams 会議のリンクを受け取れませんでした。"
             "Outlook の予定表で確かめてください（組織の設定で Teams 会議が使えない可能性があります）。"
         )
-    return {"eventId": created["id"], "webLink": created.get("webLink", ""), **meeting}
+    online = setup_online_meeting(token, _event_join_url(event), retries=retries, delay=delay)
+    return {
+        "eventId": created["id"],
+        "webLink": created.get("webLink", ""),
+        **meeting,
+        # 本文の案内が先にあれば、そちらを使う（同じ会議の同じ値）。
+        **({} if meeting["meetingId"] else {k: online[k] for k in ("meetingId", "passcode")}),
+        "recordAutomatically": online["recordAutomatically"],
+        "recordingError": online["recordingError"],
+    }
