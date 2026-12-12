@@ -3,8 +3,8 @@
 //
 // 雛形の書き方（docs/tools/remote-inspection-mail.md）:
 //
-//   件名：リモート検査のご案内（{{物件名}} {{検査日時}}）
-//   （空行）
+//   メールの件名：リモート検査のご案内（{{物件名}} {{検査日時}}）
+//   メールの本文：
 //   {{宛名}} 様
 //   …本文…
 //
@@ -13,9 +13,10 @@
 //   {{物件ID}} {{物件名}}
 //   …
 //
-//   - 最初の「件名：」（「件名:」でもよい）の行が件名、その後ろが本文
-//   - 「予定の件名：」の行と「予定の本文：」の行から後ろは、Teams 会議の予定に書く件名と
-//     本文（メールの本文には入れない）。無ければ決まった件名・本文にする
+//   - 「〇〇の件名：」の行の残りが件名、「〇〇の本文：」の行（の残り）から次の区切りの行
+//     （この 4 つのどれか）の手前までが本文。メール（メールの〜）と Teams 会議の予定
+//     （予定の〜）の 2 組。最初の区切りの行より前は読まない（メモに使える）
+//   - メールの件名と、予定の件名・本文が無ければ決まったものにする
 //   - {{名前}} を差し込む値に置き換える（名前は PLACEHOLDERS）
 //
 // 文面そのものは公開リポジトリに置かないので、ここには書かない。
@@ -46,11 +47,25 @@ export const PLACEHOLDERS = Object.freeze({
 // 件名の行が無い雛形の件名。件名には物件名と時刻を入れる。
 export const DEFAULT_SUBJECT = 'リモート検査のご案内（{{物件名}} {{検査日時}}）';
 
-const SUBJECT_LINE = /^\s*件名\s*[:：]\s*(.*)$/;
-const EVENT_SUBJECT_LINE = /^\s*予定の件名\s*[:：]\s*(.*)$/;
-const EVENT_BODY_LINE = /^\s*予定の本文\s*[:：]\s*(.*)$/;
-const isEventLine = (line) => EVENT_SUBJECT_LINE.test(line) || EVENT_BODY_LINE.test(line);
+// 区切りの行。
+const MARKERS = [
+  ['mailSubject', /^\s*メールの件名\s*[:：]\s*(.*)$/],
+  ['mailBody', /^\s*メールの本文\s*[:：]\s*(.*)$/],
+  ['eventSubject', /^\s*予定の件名\s*[:：]\s*(.*)$/],
+  ['eventBody', /^\s*予定の本文\s*[:：]\s*(.*)$/],
+];
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
+
+function marker(line) {
+  for (const [kind, pattern] of MARKERS) {
+    const match = pattern.exec(line);
+    if (match) return { kind, rest: match[1] };
+  }
+  return null;
+}
+
+// 本文の先頭の空行と、終わりの空白を落とす（先頭の行の字下げは残す）。
+const tidyBody = (part) => [part.rest, ...part.lines].join('\n').replace(/^\n+/, '').trimEnd();
 
 /**
  * 雛形のテキストを、メールの件名と本文、予定の件名と本文に分ける。
@@ -64,37 +79,35 @@ export function splitTemplate(text) {
     .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')
     .split('\n');
-  // 予定の行から後ろはメールに入れない。
-  const eventStart = lines.findIndex(isEventLine);
-  const mailLines = eventStart < 0 ? lines : lines.slice(0, eventStart);
-  const eventLines = eventStart < 0 ? [] : lines.slice(eventStart);
+  // 区切りの行ごとに、その行の残りと、次の区切りの行までの行を集める。
+  // 同じ区切りの 2 つ目からは、ふつうの行として扱う。最初の区切りの行より前は読まない。
+  const parts = { before: { rest: '', lines: [] } };
+  let current = 'before';
+  lines.forEach((line) => {
+    const found = marker(line);
+    if (found && !parts[found.kind]) {
+      parts[found.kind] = { rest: found.rest, lines: [] };
+      current = found.kind;
+    } else {
+      parts[current].lines.push(line);
+    }
+  });
+  const { mailSubject, mailBody, eventSubject, eventBody } = parts;
 
-  const index = mailLines.findIndex((line) => SUBJECT_LINE.test(line));
-  const mail =
-    index < 0
-      ? { subject: DEFAULT_SUBJECT, body: mailLines.join('\n').trim() }
-      : {
-          subject: SUBJECT_LINE.exec(mailLines[index])[1].trim() || DEFAULT_SUBJECT,
-          body: mailLines
-            .slice(index + 1)
-            .join('\n')
-            .replace(/^\n+/, '')
-            .trimEnd(),
-        };
+  return {
+    subject: (mailSubject && mailSubject.rest.trim()) || DEFAULT_SUBJECT,
+    body: mailBody ? tidyBody(mailBody) : '',
+    eventSubject: (eventSubject && eventSubject.rest.trim()) || null,
+    eventBody: eventBody ? tidyBody(eventBody).trimStart() : null,
+  };
+}
 
-  const subjectLine = eventLines.find((line) => EVENT_SUBJECT_LINE.test(line));
-  const eventSubject = subjectLine ? EVENT_SUBJECT_LINE.exec(subjectLine)[1].trim() : '';
-  // 予定の本文は「予定の本文：」の行（の残り）から、次の予定の行か終わりまで。
-  const bodyIndex = eventLines.findIndex((line) => EVENT_BODY_LINE.test(line));
-  let eventBody = null;
-  if (bodyIndex >= 0) {
-    const rest = eventLines.slice(bodyIndex + 1);
-    const end = rest.findIndex(isEventLine);
-    eventBody = [EVENT_BODY_LINE.exec(eventLines[bodyIndex])[1], ...(end < 0 ? rest : rest.slice(0, end))]
-      .join('\n')
-      .trim();
-  }
-  return { ...mail, eventSubject: eventSubject || null, eventBody };
+/** 雛形に無い、メールの区切りの行（「メールの件名」「メールの本文」）。 */
+export function missingMailMarkers(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  return MARKERS.filter(([kind]) => kind.startsWith('mail'))
+    .filter(([, pattern]) => !lines.some((line) => pattern.test(line)))
+    .map(([kind]) => (kind === 'mailSubject' ? 'メールの件名' : 'メールの本文'));
 }
 
 /** 雛形に書かれているのに、差し込めない名前（書き間違い）。 */

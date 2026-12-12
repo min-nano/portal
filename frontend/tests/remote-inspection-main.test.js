@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const TEMPLATE = '件名：ご案内（{{物件名}} {{検査日時}}）\n\n{{宛名}} 様\n{{会議URL}}\nID {{会議ID}} / {{パスコード}}';
+const TEMPLATE =
+  'メールの件名：ご案内（{{物件名}} {{検査日時}}）\nメールの本文：\n{{宛名}} 様\n{{会議URL}}\nID {{会議ID}} / {{パスコード}}';
 const FIXTURE = readFileSync(resolve('tests/fixtures/inspection-page.html'), 'utf8');
 const RULES = readFileSync(resolve('tests/fixtures/inspection-rules.txt'), 'utf8');
 
@@ -134,6 +135,12 @@ describe('準備', () => {
     answers['/template/text'] = { text: '{{物件}} {{日時}}' };
     await open();
     expect(message()).toContain('{{物件}}、{{日時}}');
+  });
+
+  it('雛形にメールの区切りの行が無ければ知らせる', async () => {
+    answers['/template/text'] = { text: '件名：前の版の書き方\n本文' };
+    await open();
+    expect(message()).toContain('雛形に「メールの件名：」「メールの本文：」の行がありません');
   });
 
   it('雛形が読めなければ、理由を出す', async () => {

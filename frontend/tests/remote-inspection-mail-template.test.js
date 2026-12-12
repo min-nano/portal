@@ -16,68 +16,76 @@ import {
   formatMeetingId,
   inspectionKind,
   mailtoUrl,
+  missingMailMarkers,
   splitAddresses,
   splitTemplate,
   unknownPlaceholders,
 } from '../src/remote-inspection-mail/mail-template.js';
 
 describe('雛形の読み方', () => {
-  it('最初の「件名：」の行が件名、その後ろ（先頭の空行を除く）が本文', () => {
-    const text = '﻿メモ\r\n件名：ご案内 {{物件名}}\r\n\r\n\r\n本文 1\r\n本文 2\r\n\r\n';
+  it('区切りの行で、メールの件名と本文、予定の件名と本文に分ける（区切りの前の行は読まない）', () => {
+    const text = [
+      '\uFEFFこの雛形のメモ',
+      'メールの件名：ご案内 {{物件名}}',
+      'メールの本文：',
+      '',
+      '{{宛名}} 様',
+      'メールの件名：これは本文の行', // 同じ区切りの 2 つ目は、ふつうの行
+      '',
+      '予定の件名：予定 {{物件名}}',
+      '予定の本文：{{物件名}}',
+      '{{住所}}',
+      '',
+    ].join('\r\n');
     expect(splitTemplate(text)).toEqual({
       subject: 'ご案内 {{物件名}}',
-      body: '本文 1\n本文 2',
-      eventSubject: null,
-      eventBody: null,
+      body: '{{宛名}} 様\nメールの件名：これは本文の行',
+      eventSubject: '予定 {{物件名}}',
+      eventBody: '{{物件名}}\n{{住所}}',
     });
   });
 
-  it('半角のコロンでもよい', () => {
-    expect(splitTemplate('件名: A\nB').subject).toBe('A');
+  it('順番は自由。半角のコロンでもよく、本文の行の残りも本文（先頭の字下げは残す）', () => {
+    expect(splitTemplate('メールの本文:\n  A\nB\nメールの件名: 件\n予定の本文: C\n  D\n予定の件名: 予定')).toEqual({
+      subject: '件',
+      body: '  A\nB',
+      eventSubject: '予定',
+      eventBody: 'C\n  D',
+    });
   });
 
-  it('件名の行が無い・空なら、物件名と日時の入った既定の件名', () => {
-    expect(splitTemplate('\n本文だけ\n')).toMatchObject({ subject: DEFAULT_SUBJECT, body: '本文だけ' });
-    expect(splitTemplate('件名：\n本文').subject).toBe(DEFAULT_SUBJECT);
+  it('メールの件名が無い・空なら、物件名と日時の入った既定の件名。無いものは空や null', () => {
+    expect(splitTemplate('メールの本文：本文だけ\n')).toEqual({
+      subject: DEFAULT_SUBJECT,
+      body: '本文だけ',
+      eventSubject: null,
+      eventBody: null,
+    });
+    expect(splitTemplate('メールの件名：\n予定の件名：\n予定の本文：\n')).toEqual({
+      subject: DEFAULT_SUBJECT,
+      body: '',
+      eventSubject: null,
+      eventBody: '',
+    });
+    // 区切りの行が無ければ、何も読まない（前の版の「件名：」も区切りではない）。
+    expect(splitTemplate('件名：x\n本文')).toMatchObject({ subject: DEFAULT_SUBJECT, body: '' });
     expect(splitTemplate(null).body).toBe('');
     expect(DEFAULT_SUBJECT).toContain('{{物件名}}');
     expect(DEFAULT_SUBJECT).toContain('{{検査日時}}');
   });
+});
 
-  it('「予定の件名：」「予定の本文：」から後ろは予定の件名と本文で、メールには入れない', () => {
-    const text = [
-      '件名：ご案内',
-      '本文',
-      '',
-      '予定の件名：リモート{{検査種別}}検査 {{物件名}}',
-      '予定の本文：{{物件ID}} {{物件名}}',
-      '{{会社名}}',
-      '',
-    ].join('\r\n');
-    expect(splitTemplate(text)).toEqual({
-      subject: 'ご案内',
-      body: '本文',
-      eventSubject: 'リモート{{検査種別}}検査 {{物件名}}',
-      eventBody: '{{物件ID}} {{物件名}}\n{{会社名}}',
-    });
-  });
-
-  it('予定の本文が先でも、件名の行の手前までが本文。件名の行が無いメールでも分ける', () => {
-    expect(splitTemplate('本文だけ\n予定の本文:\nA\nB\n予定の件名: 件\nあと')).toEqual({
-      subject: DEFAULT_SUBJECT,
-      body: '本文だけ',
-      eventSubject: '件',
-      eventBody: 'A\nB',
-    });
-    // 片方だけ・空の件名なら、無いほうは null。
-    expect(splitTemplate('件名：x\n予定の件名：')).toMatchObject({ eventSubject: null, eventBody: null });
-    expect(splitTemplate('予定の本文：\n')).toMatchObject({ eventSubject: null, eventBody: '' });
+describe('区切りの行の確かめ', () => {
+  it('メールの件名・本文の区切りの行が無ければ知らせる', () => {
+    expect(missingMailMarkers('メールの件名：a\r\nメールの本文：b')).toEqual([]);
+    expect(missingMailMarkers('件名：a\nメールの本文:')).toEqual(['メールの件名']);
+    expect(missingMailMarkers(null)).toEqual(['メールの件名', 'メールの本文']);
   });
 });
 
 describe('予定の件名と本文', () => {
   const TEMPLATE = [
-    '件名：ご案内',
+    'メールの件名：ご案内',
     '予定の件名：リモート{{検査種別}}検査 {{物件名}}',
     '予定の本文：',
     '{{物件ID}} {{物件名}}',
@@ -111,7 +119,7 @@ describe('予定の件名と本文', () => {
   });
 
   it('雛形に書かれていなければ null（画面が決まった件名・本文にする）', () => {
-    expect(composeEvent('件名：x\n本文', buildFields({}))).toEqual({ subject: null, body: null });
+    expect(composeEvent('メールの件名：x\nメールの本文：本文', buildFields({}))).toEqual({ subject: null, body: null });
   });
 
   it('検査種別は、工程の名前に含まれる最初の呼び名', () => {
@@ -200,7 +208,7 @@ describe('値の組み立て', () => {
 
 describe('件名と本文', () => {
   it('件名は 1 行にする', () => {
-    const mail = composeMail('件名：{{物件名}}\n{{宛名}} 様', {
+    const mail = composeMail('メールの件名：{{物件名}}\nメールの本文：{{宛名}} 様', {
       propertyName: '見本\n二行目',
       contactName: '花子',
     });

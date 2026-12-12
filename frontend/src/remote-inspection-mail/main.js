@@ -23,6 +23,7 @@ import {
   composeEvent,
   composeMail,
   mailtoUrl,
+  missingMailMarkers,
   splitAddresses,
   unknownPlaceholders,
 } from './mail-template.js';
@@ -80,6 +81,13 @@ async function loadTemplate(notify = warn) {
     if (status.configured) {
       const { text } = await apiGet(`${TOOL_API}/template/text`);
       state.templateText = text;
+      const missing = missingMailMarkers(text);
+      if (missing.length) {
+        notify(
+          `雛形に「${missing.join('：」「')}：」の行がありません` +
+            '（区切りの行の書き方は、ツールの説明書の「雛形」をご覧ください）'
+        );
+      }
       const unknown = unknownPlaceholders(text);
       if (unknown.length) {
         notify(
