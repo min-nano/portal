@@ -143,4 +143,3 @@ npm install && npm run dev
 | [docs/plans/contract-formatter.md](docs/plans/contract-formatter.md) | 見積書・契約書等 作成ツールの設計（未実装） |
 | [docs/plans/external-resources.md](docs/plans/external-resources.md) | 事務所オリジナルの係数とロジックを Drive から差し込む仕組み（未実装） |
 | [docs/plans/shared-logic.md](docs/plans/shared-logic.md) | 共通のロジックを寄せる作業の残り |
-| [docs/plans/remote-inspection-reading-rules.md](docs/plans/remote-inspection-reading-rules.md) | リモート検査 案内メール作成ツールの読み取りの設定を「変数と式」にする（未実装） |

@@ -40,23 +40,16 @@
     <p id="readerStatus" class="hint"></p>
     <input type="file" id="pageInput" accept=".webarchive,.mhtml,.mht,.html,.htm" hidden>
 
+    <!-- 入力欄は、読み取りの設定の名前と、雛形にだけ出てくる名前から作る（main.js）。 -->
+    <div class="field-grid" id="fields"></div>
+  </section>
+
+  <!-- 2. Teams 会議。作った予定は本人の予定表にだけ入る（招待は送らない）。 -->
+  <section class="card">
+    <h3>2. Teams 会議</h3>
+    <!-- 会議の日時と長さ。読み取りの設定に「会議開始日時」「会議終了日時」「会議の長さ」が
+         あればそこから入り、無ければここで入れる。 -->
     <div class="field-grid">
-      <div class="field">
-        <label for="propertyName">物件名</label>
-        <div class="field-row"><input type="text" id="propertyName"></div>
-      </div>
-      <div class="field">
-        <label for="address">住所</label>
-        <div class="field-row"><input type="text" id="address"></div>
-      </div>
-      <div class="field">
-        <label for="inspection">検査</label>
-        <div class="field-row"><select id="inspection"></select></div>
-      </div>
-      <div class="field">
-        <label for="inspectionName">検査名</label>
-        <div class="field-row"><input type="text" id="inspectionName"></div>
-      </div>
       <div class="field field-narrow">
         <label for="date">検査日</label>
         <div class="field-row"><input type="date" id="date"></div>
@@ -68,40 +61,11 @@
       <div class="field field-narrow">
         <label for="duration">会議の長さ</label>
         <div class="field-row">
-          <input type="number" id="duration" inputmode="numeric" min="5" max="480" step="5" value="60">
+          <input type="number" id="duration" inputmode="numeric" min="5" max="480" step="5">
           <span class="unit">分</span>
         </div>
       </div>
-      <div class="field">
-        <label for="contactName">宛名（担当者）</label>
-        <div class="field-row"><input type="text" id="contactName"></div>
-      </div>
-      <div class="field">
-        <label for="contactCompany">会社名</label>
-        <div class="field-row"><input type="text" id="contactCompany"></div>
-      </div>
-      <div class="field field-narrow">
-        <label for="contactTel">担当者 TEL</label>
-        <div class="field-row"><input type="tel" id="contactTel"></div>
-      </div>
-      <div class="field field-narrow">
-        <label for="contactMobile">担当者 携帯 TEL</label>
-        <div class="field-row"><input type="tel" id="contactMobile"></div>
-      </div>
-      <div class="field">
-        <label for="inspector">検査員</label>
-        <div class="field-row"><input type="text" id="inspector"></div>
-      </div>
     </div>
-    <details id="memoBox" class="memo" hidden>
-      <summary>連絡欄</summary>
-      <pre id="memo"></pre>
-    </details>
-  </section>
-
-  <!-- 2. Teams 会議。作った予定は本人の予定表にだけ入る（招待は送らない）。 -->
-  <section class="card">
-    <h3>2. Teams 会議</h3>
     <div class="help-host">
       <button type="button" id="teamsBtn">Teams 会議を作る</button>
       <span class="help">
@@ -155,14 +119,11 @@
        送るのは利用者自身（自動では送らない）。 -->
   <section class="card">
     <h3>3. 案内メール</h3>
-    <fieldset class="choices" id="toBox" hidden>
-      <legend>宛先</legend>
-      <div id="toList"></div>
-    </fieldset>
+    <!-- 宛先と CC。読み取りの設定に「宛先[]」「CC[]」があればそこから入る。 -->
     <div class="field-grid">
       <div class="field">
-        <label for="extraTo">宛先（追加）</label>
-        <div class="field-row"><input type="text" id="extraTo" inputmode="email" autocomplete="off" placeholder="カンマ区切り"></div>
+        <label for="to">宛先</label>
+        <div class="field-row"><input type="text" id="to" inputmode="email" autocomplete="off" placeholder="カンマ区切り"></div>
       </div>
       <div class="field">
         <label for="cc">CC</label>

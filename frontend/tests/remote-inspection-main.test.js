@@ -11,12 +11,13 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const TEMPLATE = [
-  'メールの件名：ご案内（{{物件名}} {{検査日時}}）',
+  'メールの件名：ご案内（{{物件名}} {{会議開始日時：M/D(曜) H:mm〜}}）',
   'メールの本文：',
   '{{宛名}} 様',
+  '立会 {{立会者}} 予備日 {{予備日：M/D(曜)}}',
   '{{会議URL}}',
   'ID {{会議ID}} / {{パスコード}}',
-  '予定の件名：リモート検査（{{検査名}}） {{物件名}}',
+  '予定の件名：リモート{{検査種別}}検査（{{対象工程.名前}}） {{物件名}}',
   '予定の本文：{{物件名}}',
   '{{住所}}',
 ].join('\n');
@@ -44,8 +45,12 @@ vi.mock('../src/api.js', () => ({
   apiGet: (path) => mocks.api(path),
   apiSendJson: (...args) => mocks.send(...args),
 }));
-vi.mock('../src/drive-picker.js', () => ({ pickFile: (...args) => mocks.pickFile(...args) }));
-vi.mock('../src/template-preview.js', () => ({ connectTemplatePreview: vi.fn() }));
+vi.mock('../src/drive-picker.js', () => ({
+  pickFile: (...args) => mocks.pickFile(...args),
+}));
+vi.mock('../src/template-preview.js', () => ({
+  connectTemplatePreview: vi.fn(),
+}));
 
 // API の答え（パスごと）。テストが書き換える。
 let answers;
@@ -76,6 +81,14 @@ async function open() {
 const $ = (id) => document.getElementById(id);
 const message = () => $('message').innerText || '';
 const flush = () => new Promise((r) => setTimeout(r, 0));
+// 入力欄（読み取りの設定・雛形の名前の欄）の、最初の入力。
+const input = (name) =>
+  document.querySelector(`#fields [data-field="${name}"]`).querySelector('input, textarea, select');
+// 手で書き換える（フォームまで届く input を起こす）。
+function edit(el, value) {
+  el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
 
 async function choosePage(content, name = 'page.webarchive') {
   const input = $('pageInput');
@@ -141,10 +154,18 @@ describe('準備', () => {
     expect($('mailNote').textContent).toContain('雛形が設定されると');
   });
 
-  it('雛形に差し込めない名前があれば知らせる', async () => {
-    answers['/template/text'] = { text: '{{物件}} {{日時}}' };
+  it('雛形にだけある名前も入力欄にし、入れた値を差し込む（書式のある名前は日付の欄）', async () => {
+    const names = Array.from(document.querySelectorAll('#fields [data-field]'), (f) => f.dataset.field);
+    expect(names.slice(-2)).toEqual(['立会者', '予備日']);
+    edit(input('立会者'), '見本 次郎');
+    edit(input('予備日'), '2026-12-10');
+    expect($('body').value).toContain('立会 見本 次郎 予備日 12/10(木)');
+  });
+
+  it('雛形の {{名前.項目}} の名前が読み取りの設定に無ければ知らせる', async () => {
+    answers['/template/text'] = { text: `${TEMPLATE}\n{{不明.項目}}` };
     await open();
-    expect(message()).toContain('{{物件}}、{{日時}}');
+    expect(message()).toContain('雛形の {{不明.項目}} の「不明」が、読み取りの設定にありません');
   });
 
   it('雛形に区切りの行が無ければ知らせ、件名と本文は空にする', async () => {
@@ -195,84 +216,191 @@ describe('保存したページを読む', () => {
   });
 
   it('ファイルを選ばなかったら何もしない', async () => {
-    Object.defineProperty($('pageInput'), 'files', { value: [], configurable: true });
+    Object.defineProperty($('pageInput'), 'files', {
+      value: [],
+      configurable: true,
+    });
     $('pageInput').dispatchEvent(new Event('change'));
     await flush();
     expect(message()).toBe('');
   });
 
-  it('物件・検査・宛先を入れ、メールを作り直す', async () => {
+  it('読み取りの設定の名前ごとに欄を作り、読んだ値を入れ、メールを作り直す', async () => {
     await choosePage(FIXTURE, 'page.html');
     expect(message()).toBe('読み取りました。内容を確かめてください。');
     expect($('pageName').textContent).toBe('page.html');
-    expect($('propertyName').value).toBe('（仮称）見本町一丁目 計画');
-    expect($('address').value).toBe('架空県見本市見本町一丁目２番３');
-    expect($('contactName').value).toBe('見本 花子');
-    expect($('contactTel').value).toBe('555-0101');
-    expect($('contactMobile').value).toBe('555-0102');
-    expect($('inspector').value).toBe('検査　太郎');
-    expect($('inspectionName').value).toBe('第2回検査（構造［躯体］）');
+    const names = Array.from(document.querySelectorAll('#fields [data-field]'), (f) => f.dataset.field);
+    // 工程[] は欄にせず、ツールが使う名前（会議開始日時・宛先・CC・会議の長さ）は決まった欄に出す。
+    expect(names).toEqual([
+      '物件名',
+      '物件ID',
+      '住所',
+      '会社名',
+      '担当者名',
+      '担当者TEL',
+      '担当者携帯TEL',
+      '連絡欄',
+      '対象工程',
+      '検査種別',
+      '宛名',
+      '立会者',
+      '予備日',
+    ]);
+    expect(input('物件名').value).toBe('（仮称）見本町一丁目 計画');
+    expect(input('連絡欄').tagName).toBe('TEXTAREA');
+    expect(input('連絡欄').value).toContain('見本 花子 様');
+    expect(input('検査種別').value).toBe('躯体');
+    expect(input('宛名').value).toBe('見本 花子');
+    expect(input('対象工程').value).toBe('2');
+    expect(Array.from(input('対象工程').options, (o) => o.textContent)).toEqual([
+      '（選んでください）',
+      '図書確認（10月1日（木））',
+      '第1回検査（基礎配筋）（11月5日（木） 14:30）',
+      '第2回検査（構造［躯体］）（12月4日（金） 10:30）',
+    ]);
     expect($('date').value).toBe('2026-12-04');
     expect($('time').value).toBe('10:30');
-    expect($('inspection').value).toBe('2');
-    expect(Array.from($('inspection').options, (o) => o.textContent)).toEqual([
-      '（選んでください）',
-      '図書確認（2026/10/01）',
-      '第1回検査（基礎配筋）（2026/11/05 14:30）',
-      '第2回検査（構造［躯体］）（2026/12/04 10:30）・リモート',
-    ]);
-    expect($('memoBox').hidden).toBe(false);
-    expect($('toBox').hidden).toBe(false);
-    const checked = Array.from(document.querySelectorAll('#toList input'), (i) => [i.value, i.checked]);
-    expect(checked).toEqual([
-      ['hanako@example.com', true],
-      ['first@example.com', false],
-      ['tenth@example.com', false],
-    ]);
-    expect($('subject').value).toBe('ご案内（（仮称）見本町一丁目 計画 12月4日（金） 10:30）');
-    expect($('mailLink').getAttribute('href')).toMatch(/^mailto:hanako@example\.com\?subject=/);
-  });
-
-  it('工程を選び直すと、検査名と日時が変わる（予定日の無い工程は日時を変えない）', async () => {
-    await choosePage(FIXTURE.replace('2026/10/01', ''));
-    const select = $('inspection');
-    select.value = '1';
-    select.dispatchEvent(new Event('change'));
-    expect($('inspectionName').value).toBe('第1回検査（基礎配筋）');
-    expect($('date').value).toBe('2026-11-05');
-    select.value = '0';
-    select.dispatchEvent(new Event('change'));
-    expect($('inspectionName').value).toBe('図書確認');
-    expect($('date').value).toBe('2026-11-05');
-    // 空の選択肢に戻しても、入れた値は消さない。
-    select.value = '';
-    select.dispatchEvent(new Event('change'));
-    expect($('inspectionName').value).toBe('図書確認');
-  });
-
-  it('宛先は、選んだもの・追加・CC を並べる', async () => {
-    await choosePage(FIXTURE);
-    const [, second] = document.querySelectorAll('#toList input');
-    second.checked = true;
-    $('extraTo').value = 'x@example.com';
-    $('cc').value = 'c@example.com';
-    $('mailForm').dispatchEvent(new Event('input'));
+    expect($('duration').value).toBe('30');
+    expect($('to').value).toBe('hanako@example.com');
+    expect($('cc').value).toBe('first@example.com, HANAKO@example.com, tenth@example.com');
+    expect($('subject').value).toBe('ご案内（（仮称）見本町一丁目 計画 12/4(金) 10:30〜）');
     expect($('mailLink').getAttribute('href')).toMatch(
-      /^mailto:hanako@example\.com,first@example\.com,x@example\.com\?cc=c@example\.com&subject=/
+      /^mailto:hanako@example\.com\?cc=first@example\.com,HANAKO@example\.com,tenth@example\.com&subject=/
     );
   });
 
+  it('対象工程を選び直すと、それを使う欄が変わる（日時の無い工程は日時を出さない）', async () => {
+    await choosePage(FIXTURE.replace('2026/10/01', ''));
+    const select = input('対象工程');
+    expect(select.options[1].textContent).toBe('図書確認');
+    select.value = '1';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(input('検査種別').value).toBe('配筋');
+    expect($('date').value).toBe('2026-11-05');
+    expect($('time').value).toBe('14:30');
+    // 選ばなければ、連絡欄の日時を使う。
+    select.value = '';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(input('検査種別').value).toBe('');
+    expect($('date').value).toBe('2026-12-04');
+    expect($('eventPreview').textContent).toContain('リモート検査（）');
+  });
+
+  it('手で直した値は、それを使う計算に反映し、ほかの欄が変わっても上書きしない', async () => {
+    await choosePage(FIXTURE);
+    edit(input('検査種別'), '防水');
+    expect($('eventPreview').textContent).toContain('リモート防水検査');
+    const select = input('対象工程');
+    select.value = '1';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(input('検査種別').value).toBe('防水');
+    expect($('date').value).toBe('2026-11-05');
+    // 決まった欄（会議の日時・長さ・宛先・CC）。
+    edit($('date'), '2026-12-24');
+    edit($('time'), '13:00');
+    expect($('subject').value).toContain('12/24(木) 13:00〜');
+    select.value = '2';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect($('date').value).toBe('2026-12-24');
+    edit($('duration'), '45');
+    edit($('to'), 'x@example.com、y@example.com');
+    edit($('cc'), 'c@example.com');
+    expect($('duration').value).toBe('45');
+    expect($('mailLink').getAttribute('href')).toMatch(
+      /^mailto:x@example\.com,y@example\.com\?cc=c@example\.com&subject=/
+    );
+    $('teamsBtn').click();
+    await flush();
+    await flush();
+    expect(mocks.createMeeting.mock.calls[0][0]).toMatchObject({
+      start: '2026-12-24T13:00:00',
+      end: '2026-12-24T13:45:00',
+    });
+  });
+
+  it('設定を選び直しても、手で直した値は欄に残る', async () => {
+    await choosePage(FIXTURE);
+    edit(input('物件名'), '直した名前');
+    edit($('to'), 'x@example.com');
+    $('templateBtn').click();
+    for (let i = 0; i < 4; i++) await flush();
+    expect(input('物件名').value).toBe('直した名前');
+    expect($('to').value).toBe('x@example.com');
+    expect($('subject').value).toContain('直した名前');
+  });
+
+  it('確定したら整えた形で出し直し、長さを空にしたら元の長さに戻す', async () => {
+    await choosePage(FIXTURE);
+    edit($('to'), 'x@example.com,');
+    expect($('to').value).toBe('x@example.com,');
+    $('to').dispatchEvent(new Event('change', { bubbles: true }));
+    expect($('to').value).toBe('x@example.com');
+    edit($('duration'), '45');
+    edit($('duration'), '');
+    expect($('duration').value).toBe('');
+    $('duration').dispatchEvent(new Event('change', { bubbles: true }));
+    expect($('duration').value).toBe('30');
+  });
+
+  it('選択欄の選択肢は、元の配列が変わったら作り直す', async () => {
+    answers['/reader/text'] = {
+      text: `${RULES}\n本人：担当者\n候補 = 工程[検査員 != 本人]\n選んだ工程 = 候補[0]`,
+    };
+    await open();
+    await choosePage(FIXTURE);
+    expect(input('選んだ工程').options).toHaveLength(4);
+    edit(input('本人'), '別の 検査員');
+    expect(Array.from(input('選んだ工程').options, (o) => o.textContent)).toEqual([
+      '（選んでください）',
+      '図書確認（10月1日（木））',
+      '第2回検査（構造［躯体］）（12月4日（金） 10:30）',
+    ]);
+    const select = input('選んだ工程');
+    select.value = '1';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(input('選んだ工程').value).toBe('1');
+  });
+
+  it('分・一覧・日時の欄も、出した値を読み直せる', async () => {
+    answers['/reader/text'] = {
+      text: `${RULES}\n休憩 = "10"：分\n電話[] = 連絡欄[/\\d{3}-\\d{4}/g]\n最初の日 = 工程[0].日時\n済み工程 = 工程[進捗 ~ /完了/]`,
+    };
+    answers['/template/text'] = {
+      text: `${TEMPLATE}\n{{休憩}}分 {{電話}} {{最初の日：M/D}}`,
+    };
+    await open();
+    await choosePage(FIXTURE);
+    // 項目を持つ配列（フィルタした結果も）は、欄にしない。
+    expect(document.querySelector('[data-field="済み工程"]')).toBeNull();
+    expect(input('休憩').type).toBe('number');
+    expect(input('休憩').value).toBe('10');
+    expect(input('電話').value).toBe('555-0100');
+    expect(input('最初の日').type).toBe('date');
+    expect(input('最初の日').value).toBe('2026-10-01');
+    edit(input('休憩'), '15');
+    edit(input('電話'), '555-0001, 555-0002');
+    edit(input('最初の日'), '2026-10-02');
+    expect($('eventPreview').textContent).toContain('15分 555-0001、555-0002 10/2');
+  });
+
   it('拾えなかったものを知らせる', async () => {
-    const html = FIXTURE.replace(/value="2026\/[^"]*"/g, 'value=""')
-      .replace('2026/10/01', '')
+    const html = FIXTURE.replace(/<table class="steps">[\s\S]*?<\/table>/, '')
+      .replace(/<ul class="progress">[\s\S]*?<\/ul>/, '')
       .replace(/躯体検査：[^<]*/, '')
       .replace(/[\w.+-]+@example\.com/g, '');
     await choosePage(html);
-    expect(message()).toBe('読み取りました。検査日・開始時刻・宛先が見つからなかったので、入れてください。');
-    expect($('toBox').hidden).toBe(true);
-    expect($('memoBox').hidden).toBe(false);
-    expect($('inspectionName').value).toBe('');
-    expect($('inspection').value).toBe('');
+    expect(message()).toBe(
+      '読み取りました。会議開始日時・宛先・対象工程が見つからなかったので、入れてください。'
+    );
+    expect(input('対象工程').value).toBe('');
+    expect($('date').value).toBe('');
+    expect($('to').value).toBe('');
+  });
+
+  it('配列の項目の数がそろっていなければ知らせる', async () => {
+    await choosePage(FIXTURE.replace('<li class="step-progress">進み具合：完了</li>', ''));
+    expect(message()).toContain('読み取りました。内容を確かめてください。');
+    expect(message()).toContain('「工程[]」の項目の数がそろっていません');
   });
 
   it('物件の情報が載った画面でなければ断る', async () => {
@@ -308,10 +436,10 @@ describe('Teams 会議', () => {
     ]);
     const [event] = mocks.createMeeting.mock.calls[0];
     expect(event).toMatchObject({
-      subject: 'リモート検査（第2回検査（構造［躯体］）） （仮称）見本町一丁目 計画',
+      subject: 'リモート躯体検査（第2回検査（構造［躯体］）） （仮称）見本町一丁目 計画',
       body: '（仮称）見本町一丁目 計画\n架空県見本市見本町一丁目２番３',
       start: '2026-12-04T10:30:00',
-      end: '2026-12-04T11:30:00',
+      end: '2026-12-04T11:00:00',
     });
     expect(event.transactionId).toMatch(/^[0-9a-f-]{36}$/);
     expect($('joinUrl').value).toBe('https://teams.example/join');
@@ -325,13 +453,19 @@ describe('Teams 会議', () => {
   describe('会議 ID とパスコードは、Teams が予定に書き込むのを待って読み直す', () => {
     const OLD = 'https://teams.microsoft.com/l/meetup-join/x';
     const MEET = 'https://teams.microsoft.com/meet/123456789012345?p=q';
-    const created = (eventId, meetingId = '') => async () => ({
-      eventId,
-      joinUrl: meetingId ? `https://j/${eventId}` : OLD,
-      meetingId,
-      passcode: meetingId && 'z',
-    });
-    const written = { joinUrl: MEET, meetingId: '123456789012345', passcode: 'Xy7pQ2wE' };
+    const created =
+      (eventId, meetingId = '') =>
+      async () => ({
+        eventId,
+        joinUrl: meetingId ? `https://j/${eventId}` : OLD,
+        meetingId,
+        passcode: meetingId && 'z',
+      });
+    const written = {
+      joinUrl: MEET,
+      meetingId: '123456789012345',
+      passcode: 'Xy7pQ2wE',
+    };
     const notYet = { joinUrl: OLD, meetingId: '', passcode: '' };
     const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
     let reads;
@@ -406,9 +540,7 @@ describe('Teams 会議', () => {
       await tick();
       await tick(30 * 10000);
       expect(reads).toHaveLength(30);
-      expect($('teamsStatus').textContent).toContain(
-        'まだ届かないので、Outlook の予定から写してください'
-      );
+      expect($('teamsStatus').textContent).toContain('まだ届かないので、Outlook の予定から写してください');
     });
 
     it('読めなければ、理由を出して予定から写してもらう', async () => {
@@ -498,8 +630,22 @@ describe('Teams 会議', () => {
     expect(mocks.createMeeting).toHaveBeenCalledTimes(2);
   });
 
+  it('会議のリンクを直接貼り付けても、メールに入る', () => {
+    edit($('joinUrl'), 'https://teams.example/pasted');
+    expect($('body').value).toContain('https://teams.example/pasted');
+    expect($('mailNote').textContent).not.toContain('Teams 会議のリンクがまだ入っていません');
+  });
+
+  it('開始日時が無ければ、会議を作らずに知らせる', async () => {
+    await open();
+    $('teamsBtn').click();
+    await flush();
+    expect(mocks.createMeeting).not.toHaveBeenCalled();
+    expect(message()).toContain('開始時刻');
+  });
+
   it('日時が足りなければ、会議を作らずに知らせる', async () => {
-    $('time').value = '';
+    edit($('time'), '');
     $('teamsBtn').click();
     await flush();
     expect(mocks.createMeeting).not.toHaveBeenCalled();
@@ -531,13 +677,17 @@ describe('Teams 会議', () => {
     const ids = () => mocks.createMeeting.mock.calls.map(([event]) => event.transactionId);
     expect(ids()[1]).toBe(ids()[0]);
     // 中身を変えたら、別の予定なので新しい ID。
-    $('time').value = '13:00';
+    edit($('time'), '13:00');
     $('teamsBtn').click();
     await flush();
     await flush();
     expect(ids()[2]).not.toBe(ids()[0]);
     // 作れたら、次は（確かめたうえで）新しい ID。
-    mocks.createMeeting = vi.fn(async () => ({ joinUrl: 'https://j', meetingId: '1', passcode: 'p' }));
+    mocks.createMeeting = vi.fn(async () => ({
+      joinUrl: 'https://j',
+      meetingId: '1',
+      passcode: 'p',
+    }));
     $('teamsBtn').click();
     await flush();
     await flush();
@@ -549,16 +699,20 @@ describe('Teams 会議', () => {
   });
 
   it('予定の件名が空なら、会議を作らずに知らせる', async () => {
-    answers['/template/text'] = { text: `${MAIL_PART}\n予定の件名：{{検査種別}}` };
+    answers['/template/text'] = {
+      text: `${MAIL_PART}\n予定の件名：{{検査種別}}`,
+    };
     answers['/reader'] = { configured: false };
     await open();
     expect($('eventPreview').textContent).toBe('雛形の「予定の件名：」「予定の本文：」から作ります。');
-    $('date').value = '2026-12-04';
-    $('time').value = '10:30';
+    edit($('date'), '2026-12-04');
+    edit($('time'), '10:30');
     $('teamsBtn').click();
     await flush();
     expect(mocks.createMeeting).not.toHaveBeenCalled();
-    expect(message()).toContain('予定の件名が空です。雛形の「予定の件名：」の行と、差し込む値を確かめてください。');
+    expect(message()).toContain(
+      '予定の件名が空です。雛形の「予定の件名：」の行と、差し込む値を確かめてください。'
+    );
   });
 
   it('雛形に予定の件名と本文があれば、それで予定を作る（画面にも見せる）', async () => {
@@ -571,20 +725,21 @@ describe('Teams 会議', () => {
         '{{物件ID}} {{物件名}}',
         '{{会社名}} {{宛名}}',
         '{{担当者携帯TEL}}',
-        '{{宛先}}',
+        '{{宛先}} / {{CC}}',
+        '{{会議終了日時：H:mm}}まで（{{会議の長さ}}分）',
         '{{連絡欄}}',
       ].join('\n'),
     };
     await open();
     await choosePage(FIXTURE);
-    $('contactMobile').value = '';
-    $('mailForm').dispatchEvent(new Event('input'));
+    edit(input('担当者携帯TEL'), '');
     const subject = 'リモート躯体検査 （仮称）見本町一丁目 計画';
     const body = [
       '000000000001 （仮称）見本町一丁目 計画',
       '株式会社　見本工務店 見本 花子',
-      'hanako@example.com',
-      $('memo').textContent,
+      'hanako@example.com / first@example.com, HANAKO@example.com, tenth@example.com',
+      '11:00まで（30分）',
+      input('連絡欄').value,
     ].join('\n');
     expect($('eventPreview').textContent).toBe(`${subject}\n\n${body}`);
     // メールの本文には予定の部分を入れない。
@@ -592,7 +747,10 @@ describe('Teams 会議', () => {
     $('teamsBtn').click();
     await flush();
     await flush();
-    expect(mocks.createMeeting.mock.calls[0][0]).toMatchObject({ subject, body });
+    expect(mocks.createMeeting.mock.calls[0][0]).toMatchObject({
+      subject,
+      body,
+    });
   });
 
   it('雛形が無ければ、会議を作らずに雛形を選ぶよう知らせる', async () => {
@@ -623,8 +781,7 @@ describe('Microsoft の設定', () => {
   });
 
   it('設定の欄を開くと、フェデレーションの値を一度だけ取る', async () => {
-    const federation = () =>
-      mocks.api.mock.calls.filter(([path]) => path.endsWith('/federation')).length;
+    const federation = () => mocks.api.mock.calls.filter(([path]) => path.endsWith('/federation')).length;
     $('microsoftBox').open = true;
     $('microsoftBox').dispatchEvent(new Event('toggle'));
     await flush();
@@ -691,35 +848,39 @@ describe('読み取りの設定', () => {
   });
 
   it('雛形と読み取りの設定の両方に問題があれば、両方を知らせる', async () => {
-    answers['/template/text'] = { text: '{{不明}}' };
-    answers['/reader/text'] = { text: '宛先：(' };
+    answers['/template/text'] = { text: '{{不明.項目}}' };
+    answers['/reader/text'] = { text: '宛先[]：/(/' };
     await open();
-    expect(message()).toContain('{{不明}}');
-    expect(message()).toContain('「宛先」の正規表現が読めません');
+    expect(message()).toContain('{{不明.項目}}');
+    expect(message()).toContain('正規表現が読めません');
   });
 
-  it('読めない行・知らない名前は知らせ、残りで読む', async () => {
-    answers['/reader/text'] = { text: `${RULES}\n工程の名前：x\n連絡欄：div[\n` };
+  it('読めない行は知らせ、残りで読む', async () => {
+    answers['/reader/text'] = { text: `${RULES}\n別の欄：css:div[\n` };
     await open();
     expect(message()).toContain('読み取りの設定に、読めない行があります。');
-    expect(message()).toContain('「連絡欄」のCSS セレクタが読めません: div[');
-    expect(message()).toContain('知らない名前があります: 工程の名前（使える名前: 物件名、');
+    expect(message()).toContain('CSS セレクタが読めません: div[');
     expect($('pageBtn').disabled).toBe(false);
   });
 
-  it('読めない行だけなら、知らない名前の案内は出さない', async () => {
-    answers['/reader/text'] = { text: '宛先：(' };
+  it('式に、読み取りの設定にも雛形にも無い名前があれば知らせる', async () => {
+    answers['/reader/text'] = {
+      text: `${RULES}\n合計 = 不明な名前 または "x"`,
+    };
     await open();
-    expect(message()).not.toContain('知らない名前');
+    expect(message()).toContain('読み取りの設定の式に、どこにも無い名前があります: 不明な名前');
+    // 雛形にあれば、入れてもらう欄になるので知らせない。
+    answers['/template/text'] = { text: `${TEMPLATE}\n{{不明な名前}}` };
+    await open();
+    expect(message()).toBe('');
   });
-
   it('取得できなければ、理由を出す', async () => {
     answers['/reader/text'] = new Error('読み取りの設定が見つかりませんでした。');
     await open();
     expect($('readerName').textContent).toBe('取得できません');
     expect($('pageBtn').disabled).toBe(true);
     expect($('readerStatus').textContent).toContain('読み取りの設定を読めませんでした');
-    expect(message()).toBe('読み取りの設定が見つかりませんでした。');
+    expect(message()).toContain('読み取りの設定が見つかりませんでした。');
   });
 
   it('Google ドキュメントを選んで設定し、読み直す', async () => {
@@ -775,6 +936,12 @@ describe('雛形の設定', () => {
     expect(message()).toBe('雛形を設定しました: 新しい雛形');
   });
 
+  it('設定し直した雛形に問題があれば知らせる', async () => {
+    answers['/template/text'] = { text: '{{不明.項目}}' };
+    $('templateBtn').click();
+    for (let i = 0; i < 4; i++) await flush();
+    expect(message()).toContain('「不明」が、読み取りの設定にありません');
+  });
   it('選ばなかったら何もしない', async () => {
     mocks.pickFile = vi.fn(async () => null);
     $('templateBtn').click();
@@ -804,7 +971,10 @@ describe('雛形の設定', () => {
 describe('本文のコピーと、長いリンク', () => {
   it('本文をクリップボードへ', async () => {
     const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
     $('copyBtn').click();
     await flush();
     expect(writeText).toHaveBeenCalledWith($('body').value);
@@ -813,7 +983,9 @@ describe('本文のコピーと、長いリンク', () => {
 
   it('コピーできなければ、手で選んでもらう', async () => {
     Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText: vi.fn(async () => Promise.reject(new Error('denied'))) },
+      value: {
+        writeText: vi.fn(async () => Promise.reject(new Error('denied'))),
+      },
       configurable: true,
     });
     $('copyBtn').click();
@@ -822,9 +994,7 @@ describe('本文のコピーと、長いリンク', () => {
   });
 
   it('リンクが長すぎれば、本文のコピーを勧める', async () => {
-    $('address').value = 'あ'.repeat(10);
-    $('propertyName').value = 'い'.repeat(300);
-    $('mailForm').dispatchEvent(new Event('input'));
+    edit(input('物件名'), 'い'.repeat(300));
     expect($('mailNote').textContent).toContain('本文をコピー');
   });
 });

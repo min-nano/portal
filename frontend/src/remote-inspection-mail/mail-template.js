@@ -3,7 +3,7 @@
 //
 // 雛形の書き方（docs/tools/remote-inspection-mail.md）:
 //
-//   メールの件名：リモート検査のご案内（{{物件名}} {{検査日時}}）
+//   メールの件名：リモート検査のご案内（{{物件名}} {{会議開始日時：M/D(曜) H:mm〜}}）
 //   メールの本文：
 //   {{宛名}} 様
 //   …本文…
@@ -17,35 +17,15 @@
 //     （この 4 つのどれか）の手前までが本文。メール（メールの〜）と Teams 会議の予定
 //     （予定の〜）の 2 組。最初の区切りの行より前は読まない（メモに使える）
 //   - 書かれていない件名・本文は空（決まった文は入れない。画面が知らせる）
-//   - {{名前}} を差し込む値に置き換える（名前は PLACEHOLDERS）
-//   - 日付・時刻の名前は {{検査日時：M/D(曜) H:mm〜}} のように形を指定できる（DATE_FORMATS）
+//   - {{名前}} / {{名前.項目}} を値に置き換える。名前は読み取りの設定の名前（variables.js）と、
+//     雛形にだけ出てくる名前（画面で手で入れる）
+//   - 日時は {{会議開始日時：M/D(曜) H:mm〜}} のように形を指定できる（value-types.js）
 //
 // 文面そのものは公開リポジトリに置かないので、ここには書かない。
 
-/** 差し込める値の名前と、画面の値（fields）のどれを入れるか。 */
-export const PLACEHOLDERS = Object.freeze({
-  物件名: 'propertyName',
-  物件ID: 'propertyId',
-  住所: 'address',
-  検査名: 'inspectionName',
-  検査日時: 'dateTimeText',
-  検査日: 'dateText',
-  開始時刻: 'startTime',
-  終了時刻: 'endTime',
-  宛名: 'contactName',
-  会社名: 'contactCompany',
-  担当者TEL: 'contactTel',
-  担当者携帯TEL: 'contactMobile',
-  宛先: 'to',
-  連絡欄: 'memo',
-  検査種別: 'inspectionKind',
-  検査員: 'inspector',
-  会議URL: 'joinUrl',
-  会議ID: 'meetingId',
-  パスコード: 'passcode',
-});
+import { displayValue, formatDateTime, splitDateTime } from './value-types.js';
 
-// 区切りの行（[読み取った結果での名前, 行の見出し, 形]）。
+// 区切りの行（[読み取った結果での名前, 形, 行の見出し]）。
 const MARKERS = [
   ['mailSubject', /^\s*メールの件名\s*[:：]\s*(.*)$/, 'メールの件名'],
   ['mailBody', /^\s*メールの本文\s*[:：]\s*(.*)$/, 'メールの本文'],
@@ -54,56 +34,48 @@ const MARKERS = [
 ];
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
-// 形を指定できる名前と、使う時刻（fields のどれか。検査日は時刻を持たない）。
-const DATE_FORMATS = Object.freeze({
-  検査日時: 'startTime',
-  検査日: null,
-  開始時刻: 'startTime',
-  終了時刻: 'endTime',
-});
-// 形の中の記号。ほかの文字はそのまま出す。
-const DATE_TOKEN = /YYYY|MM|M|DD|D|HH|H|mm|曜/g;
-
-/** {{ }} の中身を、名前と形（「：」の後ろ。無ければ null）に分ける。 */
-function parsePlaceholder(inner) {
-  const match = /^([^:：]+?)\s*[:：]\s*(.*)$/.exec(inner);
-  return match ? { name: match[1], format: match[2] } : { name: inner, format: null };
+/**
+ * {{ }} の中身を、名前・項目・形に分ける（「対象工程.日時：M/D」→ 対象工程・日時・M/D）。
+ * 形が無ければ format は null、項目が無ければ item は null。
+ */
+export function parsePlaceholder(inner) {
+  const match = /^([^:：]+?)\s*(?:[:：]\s*(.*))?$/.exec(inner);
+  const [name, ...rest] = match[1].split('.');
+  return { name: name.trim(), item: rest.length ? rest.join('.').trim() : null, format: match[2] ?? null };
 }
 
-/** 差し込める名前か（形は、日付・時刻の名前だけに書ける）。 */
-function knownPlaceholder({ name, format }) {
-  if (!Object.hasOwn(PLACEHOLDERS, name)) return false;
-  return format === null || Object.hasOwn(DATE_FORMATS, name);
+/** 雛形に出てくる名前（出てくる順・重複なし）と、形を付けて使われているか。 */
+export function templateNames(text) {
+  const names = new Map();
+  for (const match of String(text || '').matchAll(PLACEHOLDER)) {
+    const { name, item, format } = parsePlaceholder(match[1]);
+    const seen = names.get(name) || { name, items: [], formatted: false };
+    if (item && !seen.items.includes(item)) seen.items.push(item);
+    seen.formatted = seen.formatted || format !== null;
+    names.set(name, seen);
+  }
+  return [...names.values()];
 }
 
 /**
- * 日付と時刻を形に当てはめる。形が使う日付や時刻が無ければ空
- * （「12/29(火) :〜」のような欠けたものを出さない）。
+ * {{名前}} を値に置き換える。
  *
- * @param {string} format 'M/D(曜) H:mm〜' など
- * @param {string} date '2026-12-29'
- * @param {string} time '12:00'（終了時刻は '24:30' のように 24 時を超えることがある）
+ * @param {string} text
+ * @param {(name: string) => any} resolve 名前の値（無ければ null）
  */
-export function formatDateTime(format, date, time) {
-  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
-  const t = /^(\d{2}):(\d{2})$/.exec(time || '');
-  const tokens = String(format).match(DATE_TOKEN) || [];
-  const needsDate = tokens.some((token) => !['HH', 'H', 'mm'].includes(token));
-  const needsTime = tokens.some((token) => ['HH', 'H', 'mm'].includes(token));
-  if ((needsDate && !d) || (needsTime && !t)) return '';
-  const [y, m, day] = d ? d.slice(1).map(Number) : [];
-  const values = {
-    YYYY: () => String(y),
-    MM: () => String(m).padStart(2, '0'),
-    M: () => String(m),
-    DD: () => String(day).padStart(2, '0'),
-    D: () => String(day),
-    HH: () => t[1],
-    H: () => String(Number(t[1])),
-    mm: () => t[2],
-    曜: () => WEEKDAYS[new Date(y, m - 1, day).getDay()],
-  };
-  return String(format).replace(DATE_TOKEN, (token) => values[token]());
+export function fillPlaceholders(text, resolve) {
+  return String(text || '').replace(PLACEHOLDER, (whole, inner) => {
+    const { name, item, format } = parsePlaceholder(inner);
+    let value = resolve(name);
+    if (item !== null) {
+      value = Array.isArray(value)
+        ? value.map((element) => element?.[item] ?? null)
+        : value?.[item] ?? null;
+    }
+    // 形は日時にだけ当てる（日時でない値は、形を書かなかったときと同じに出す）。
+    if (format !== null && splitDateTime(value)) return formatDateTime(format, value);
+    return displayValue(value);
+  });
 }
 
 function marker(line) {
@@ -160,106 +132,13 @@ export function missingMarkers(text) {
   );
 }
 
-/** 雛形に書かれているのに、差し込めない名前（書き間違い）。 */
-export function unknownPlaceholders(text) {
-  const names = new Set();
-  for (const match of String(text || '').matchAll(PLACEHOLDER)) {
-    if (!knownPlaceholder(parsePlaceholder(match[1]))) names.add(match[1]);
-  }
-  return [...names];
-}
-
-/**
- * {{名前}} を値に置き換える。知らない名前は、気付けるようにそのまま残す。
- * {{検査日時：M/D(曜) H:mm}} のように形のあるものは、fields.date と時刻から作る。
- */
-export function fillPlaceholders(text, fields) {
-  return String(text || '').replace(PLACEHOLDER, (whole, inner) => {
-    const placeholder = parsePlaceholder(inner);
-    if (!knownPlaceholder(placeholder)) return whole;
-    const { name, format } = placeholder;
-    if (format !== null) {
-      const timeKey = DATE_FORMATS[name];
-      return formatDateTime(format, fields.date, timeKey ? fields[timeKey] : '');
-    }
-    const value = fields[PLACEHOLDERS[name]];
-    return value === undefined || value === null ? '' : String(value);
-  });
-}
-
-const WEEKDAYS = '日月火水木金土';
-
-/** '2026-12-11' → '12月11日（金）'（年は件名を短くするため付けない）。 */
-export function formatDate(date) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
-  if (!match) return '';
-  const [, y, m, d] = match.map(Number);
-  const weekday = WEEKDAYS[new Date(y, m - 1, d).getDay()];
-  return `${m}月${d}日（${weekday}）`;
-}
-
-/** '16:00' と 60 分 → '17:00'（日をまたいだら 24 時を超えて書く）。 */
-export function addMinutes(time, minutes) {
-  const match = /^(\d{2}):(\d{2})$/.exec(time || '');
-  if (!match || !Number.isFinite(minutes)) return '';
-  const total = Number(match[1]) * 60 + Number(match[2]) + minutes;
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
-}
-
-/** Teams の会議 ID は 3 桁ずつ区切って見せる（Teams の招待と同じ）。 */
-export function formatMeetingId(id) {
-  const digits = String(id || '').replace(/\s+/g, '');
-  if (!/^\d+$/.test(digits)) return String(id || '').trim();
-  return digits.replace(/(\d{3})(?=\d)/g, '$1 ');
-}
-
-/** 工程の名前に含まれる、最初の検査の呼び名（「第2回検査（構造［躯体］）」→「躯体」）。 */
-export function inspectionKind(name, kinds) {
-  const text = name || '';
-  return (kinds || []).find((kind) => text.includes(kind)) || '';
-}
-
-/**
- * 画面の入力から、差し込む値を組み立てる。
- *
- * @param {object} form 画面の入力（propertyName, date, time, durationMinutes など）
- */
-export function buildFields(form) {
-  const dateText = formatDate(form.date);
-  const startTime = form.time || '';
-  const endTime = addMinutes(startTime, Number(form.durationMinutes));
-  return {
-    propertyName: form.propertyName || '',
-    propertyId: form.propertyId || '',
-    address: form.address || '',
-    inspectionName: form.inspectionName || '',
-    date: form.date || '',
-    dateTimeText: [dateText, startTime].filter(Boolean).join(' '),
-    dateText,
-    startTime,
-    endTime,
-    contactName: form.contactName || '',
-    contactCompany: form.contactCompany || '',
-    contactTel: form.contactTel || '',
-    contactMobile: form.contactMobile || '',
-    to: (form.to || []).join(', '),
-    memo: form.memo || '',
-    inspectionKind: inspectionKind(form.inspectionName, form.kinds),
-    inspector: form.inspector || '',
-    joinUrl: form.joinUrl || '',
-    meetingId: formatMeetingId(form.meetingId),
-    passcode: (form.passcode || '').trim(),
-  };
-}
-
 /** 雛形と値から、件名と本文を作る。 */
-export function composeMail(templateText, fields) {
+export function composeMail(templateText, resolve) {
   const { subject, body } = splitTemplate(templateText);
   return {
     // 件名は 1 行（改行が入るとメールの作成画面で切れる）。
-    subject: fillPlaceholders(subject, fields).replace(/\s*\n\s*/g, ' ').trim(),
-    body: fillPlaceholders(body, fields),
+    subject: fillPlaceholders(subject, resolve).replace(/\s*\n\s*/g, ' ').trim(),
+    body: fillPlaceholders(body, resolve),
   };
 }
 
@@ -269,21 +148,28 @@ export function composeMail(templateText, fields) {
  * 本文では、差し込む名前だけの行で、値がどれも空だったもの（携帯の番号が無い、など）は
  * 行ごと消す。
  */
-export function composeEvent(templateText, fields) {
+export function composeEvent(templateText, resolve) {
   const { eventSubject, eventBody } = splitTemplate(templateText);
   const body = eventBody
     .split('\n')
     .flatMap((line) => {
-      const filled = fillPlaceholders(line, fields);
+      const filled = fillPlaceholders(line, resolve);
       const onlyNames = line.trim() !== '' && line.replace(PLACEHOLDER, '').trim() === '';
       return onlyNames && filled.trim() === '' ? [] : [filled];
     })
     .join('\n')
     .trim();
   return {
-    subject: fillPlaceholders(eventSubject, fields).replace(/\s*\n\s*/g, ' ').trim(),
+    subject: fillPlaceholders(eventSubject, resolve).replace(/\s*\n\s*/g, ' ').trim(),
     body,
   };
+}
+
+/** Teams の会議 ID は 3 桁ずつ区切って見せる（Teams の招待と同じ）。 */
+export function formatMeetingId(id) {
+  const digits = String(id || '').replace(/\s+/g, '');
+  if (!/^\d+$/.test(digits)) return String(id || '').trim();
+  return digits.replace(/(\d{3})(?=\d)/g, '$1 ');
 }
 
 /** 宛先の欄（カンマ・読点・空白・改行区切り）をアドレスの並びにする。 */

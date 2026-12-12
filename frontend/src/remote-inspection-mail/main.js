@@ -9,24 +9,40 @@
 
 import '../styles.css';
 import './tool.css';
-import { buildChoiceOption, connectHelpTips } from '../components/index.js';
+import { connectHelpTips } from '../components/index.js';
 import { startPage } from '../page-start.js';
 import { apiGet, apiSendJson } from '../api.js';
 import { pickFile } from '../drive-picker.js';
 import { connectTemplatePreview } from '../template-preview.js';
 import { readSavedPage } from './saved-page.js';
 import { readInspectionPage } from './page-reading.js';
-import { RULE_NAMES, parseReadingRules } from './reading-rules.js';
+import { emptyRules, parseReadingRules } from './reading-rules.js';
+import { elementSource, truthy } from './expression.js';
 import {
   LONG_MAILTO,
-  buildFields,
   composeEvent,
   composeMail,
+  formatMeetingId,
   mailtoUrl,
   missingMarkers,
   splitAddresses,
-  unknownPlaceholders,
+  templateNames,
 } from './mail-template.js';
+import {
+  MEETING_NAMES,
+  TOOL_NAMES,
+  computeValues,
+  meetingTimes,
+  recipientsOf,
+  valueOf,
+} from './variables.js';
+import {
+  displayValue,
+  joinInputDateTime,
+  parseMinutes,
+  splitDateTime,
+  toText,
+} from './value-types.js';
 import { eventTimes } from './teams.js';
 
 const TOOL_ID = 'remote-inspection-mail';
@@ -35,8 +51,13 @@ const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
 
 const state = {
   templateText: null, // 雛形（差し込む前のテキスト）。未設定・読めないときは null
-  rules: null, // 読み取りの設定（reading-rules.js）。未設定・読めないときは null
-  inspections: [], // 読んだページの検査の工程
+  rules: emptyRules(), // 読み取りの設定（reading-rules.js）。未設定・読めないときは空
+  read: new Map(), // 読んだページの、読み取りの行の値（page-reading.js）
+  // 画面で手で直した値（名前 → 値）。雛形にだけ出てくる名前の値もここに入る。
+  // 別のページを読んだら空にする。
+  overrides: new Map(),
+  values: new Map(), // 読み取りの設定の値（variables.js の computeValues）
+  fields: [], // 画面の入力欄（fieldSpecs）
   meetingCreated: false, // この画面で Teams 会議を作ったか（作り直しの確認に使う）
   // 失敗した作成の予定の中身と transactionId。同じ中身で押し直したら同じ ID を送り、
   // 前の押下で予定ができていても（通信が切れた・リンクが遅れた）2 つ目を作らせない。
@@ -88,19 +109,11 @@ async function loadTemplate(notify = warn) {
             '（区切りの行の書き方は、ツールの説明書の「雛形」をご覧ください）'
         );
       }
-      const unknown = unknownPlaceholders(text);
-      if (unknown.length) {
-        notify(
-          `雛形に、差し込めない名前があります: ${unknown.map((n) => `{{${n}}}`).join('、')}` +
-            '（ツールの説明書の「差し込める値」をご覧ください）'
-        );
-      }
     }
   } catch (error) {
     showTemplateName('取得できません', false);
     notify(error.message);
   }
-  updateMail();
 }
 
 async function chooseTemplate() {
@@ -120,6 +133,8 @@ async function chooseTemplate() {
     const result = await apiSendJson(`${TOOL_API}/template`, 'PUT', { fileId: file.id });
     showMessage(`雛形を設定しました: ${result.fileName}`, 'green');
     await loadTemplate();
+    rebuild();
+    warnProblems();
   } catch (error) {
     showMessage(error.message, 'red');
   }
@@ -128,7 +143,7 @@ async function chooseTemplate() {
 // --- 読み取りの設定 ---------------------------------------------------------
 
 async function loadReader(notify = warn) {
-  state.rules = null;
+  state.rules = emptyRules();
   $('pageBtn').disabled = true;
   const hint = $('readerStatus');
   try {
@@ -140,18 +155,10 @@ async function loadReader(notify = warn) {
       return;
     }
     const { text } = await apiGet(`${TOOL_API}/reader/text`);
-    const { rules, unknown, errors } = parseReadingRules(text);
-    const problems = [
-      ...errors,
-      ...(unknown.length
-        ? [
-            `知らない名前があります: ${unknown.join('、')}（使える名前: ${RULE_NAMES.join('、')}）`,
-          ]
-        : []),
-    ];
-    if (problems.length) {
+    const { rules, errors } = parseReadingRules(text);
+    if (errors.length) {
       // 読めた行は使う。読めなかった行は、その値を拾わないだけ。
-      notify(`読み取りの設定に、読めない行があります。\n${problems.join('\n')}`);
+      notify(`読み取りの設定に、読めない行があります。\n${errors.join('\n')}`);
     }
     state.rules = rules;
     $('pageBtn').disabled = false;
@@ -180,56 +187,244 @@ async function chooseReader() {
     const result = await apiSendJson(`${TOOL_API}/reader`, 'PUT', { fileId: file.id });
     showMessage(`読み取りの設定を選びました: ${result.fileName}`, 'green');
     await loadReader();
+    rebuild();
+    warnProblems();
   } catch (error) {
     showMessage(error.message, 'red');
   }
 }
 
-// --- 保存したページを読む ---------------------------------------------------
+// --- 入力欄 -----------------------------------------------------------------
+//
+// 入力欄は、読み取りの設定の名前（書いた順）と、雛形にだけ出てくる名前（出てくる順）から
+// 作る。ツールが使う名前（宛先・CC・会議の日時と長さ）は、決まった欄（page.html）に出す。
+// どの欄も手で直せ、直した値は state.overrides に入れて、それを使う計算の行にも反映する。
+// 手で直した欄は、ほかの欄が変わっても上書きしない。
 
-function fillInspectionChoices(rows, selected) {
-  const select = $('inspection');
-  select.replaceChildren();
-  // 選ばれていない状態を表す空の選択肢。これが無いと、どれも選ばれていないのに
-  // 先頭の工程が選ばれて見え、先頭を選んでも change が起きない。
-  const none = document.createElement('option');
-  none.value = '';
-  none.textContent = '（選んでください）';
-  select.appendChild(none);
-  rows.forEach((row, index) => {
-    const option = document.createElement('option');
-    option.value = String(index);
-    option.textContent = row.date
-      ? `${row.name}（${[row.date.replace(/-/g, '/'), row.time].filter(Boolean).join(' ')}）${row.remote ? '・リモート' : ''}`
-      : row.name;
-    select.appendChild(option);
+// 決まった欄と、その欄が入れる名前。
+const FIXED_FIELDS = { date: '会議開始日時', time: '会議開始日時', duration: '会議の長さ', to: '宛先', cc: 'CC' };
+
+// 配列の名前の値は、いつも配列（variables.js）。その要素で、項目を持つもの。
+const isRecord = (value) => value !== null && typeof value === 'object';
+
+// 名前の書き方（型・配列か・配列の要素を指す式か）。同じ名前が何度も出てきたら後のもの。
+function nameInfo() {
+  const info = new Map();
+  state.rules.reads.forEach((rule) => {
+    info.set(rule.name, { type: rule.type, array: rule.array, items: rule.item !== null });
   });
-  select.value = selected >= 0 ? String(selected) : '';
+  state.rules.calcs.forEach((rule) => {
+    info.set(rule.name, { type: rule.type, array: rule.array, source: elementSource(rule.ast) });
+  });
+  return info;
 }
 
-function useInspection(value) {
-  if (value === '') return;
-  const row = state.inspections[Number(value)];
-  $('inspectionName').value = row.name;
-  if (row.date) $('date').value = row.date;
-  if (row.time) $('time').value = row.time;
+// 項目を持つ配列か（工程[] など）。
+function isRecordArray(name, info) {
+  const value = state.values.get(name);
+  return Boolean(info.get(name)?.items) || (Array.isArray(value) && value.some(isRecord));
 }
 
-function fillRecipients(emails, checked) {
-  const list = $('toList');
-  list.replaceChildren();
-  emails.forEach((address) => {
-    const { wrap } = buildChoiceOption(document, {
-      type: 'checkbox',
-      name: 'to',
-      value: address,
-      text: address,
-      checked: checked.includes(address),
+/** 画面の入力欄（名前と欄の種類）。 */
+function fieldSpecs() {
+  const info = nameInfo();
+  const fixed = (name) => TOOL_NAMES.includes(name) || MEETING_NAMES.includes(name);
+  const specs = [];
+  state.rules.names.forEach((name) => {
+    if (fixed(name) || isRecordArray(name, info)) return;
+    const { type, array, source } = info.get(name);
+    if (source && isRecordArray(source, info)) {
+      specs.push({ name, kind: 'select', source });
+      return;
+    }
+    const value = state.values.get(name);
+    let kind = 'text';
+    if (type === '日時' || (!type && splitDateTime(value))) kind = 'datetime';
+    else if (type === '分') kind = 'minutes';
+    else if (array || Array.isArray(value)) kind = 'list';
+    else if (toText(value).includes('\n')) kind = 'textarea';
+    specs.push({ name, kind });
+  });
+  templateNames(state.templateText).forEach(({ name, formatted }) => {
+    if (fixed(name) || state.rules.names.includes(name)) return;
+    specs.push({ name, kind: formatted ? 'datetime' : 'text' });
+  });
+  return specs;
+}
+
+function element(tag, props = {}) {
+  return Object.assign(document.createElement(tag), props);
+}
+
+// 配列の要素の見え方（最初の項目と、最初の日時）。
+function optionText(record) {
+  const values = Object.values(record);
+  const first = toText(values[0]);
+  const when = values.find((value) => splitDateTime(value));
+  return when ? `${first}（${displayValue(when)}）` : first;
+}
+
+function buildField(spec, index) {
+  const wrap = element('div', { className: 'field' });
+  wrap.dataset.field = spec.name;
+  const id = `field-${index}`;
+  wrap.appendChild(element('label', { htmlFor: id, textContent: spec.name }));
+  const row = element('div', { className: 'field-row' });
+  if (spec.kind === 'textarea') {
+    row.appendChild(element('textarea', { id, rows: 4 }));
+  } else if (spec.kind === 'datetime') {
+    row.appendChild(element('input', { id, type: 'date' }));
+    row.appendChild(element('input', { type: 'time', step: 300, ariaLabel: `${spec.name}の時刻` }));
+  } else if (spec.kind === 'minutes') {
+    row.appendChild(element('input', { id, type: 'number', min: 1, inputMode: 'numeric' }));
+    row.appendChild(element('span', { className: 'unit', textContent: '分' }));
+  } else if (spec.kind === 'select') {
+    row.appendChild(element('select', { id })); // 選択肢は showFieldValue で入れる
+  } else {
+    row.appendChild(
+      element('input', { id, type: 'text', placeholder: spec.kind === 'list' ? 'カンマ区切り' : '' })
+    );
+  }
+  wrap.appendChild(row);
+  return wrap;
+}
+
+function renderFields() {
+  state.fields = fieldSpecs();
+  $('fields').replaceChildren(...state.fields.map(buildField));
+}
+
+const splitList = (text) =>
+  text
+    .split(/[,，、\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+// 欄に出ている値を、名前の値にする。
+function fieldValue(spec, wrap) {
+  const [first, second] = wrap.querySelectorAll('input, textarea, select');
+  if (spec.kind === 'datetime') return joinInputDateTime(first.value, second.value);
+  if (spec.kind === 'minutes') return parseMinutes(first.value);
+  if (spec.kind === 'list') return splitList(first.value);
+  if (spec.kind === 'select') {
+    return first.value === '' ? null : state.values.get(spec.source)[Number(first.value)];
+  }
+  return first.value;
+}
+
+function showFieldValue(spec, wrap, value) {
+  const [first, second] = wrap.querySelectorAll('input, textarea, select');
+  if (spec.kind === 'datetime') {
+    const parts = splitDateTime(value);
+    first.value = parts ? parts.date : '';
+    second.value = parts ? parts.time : '';
+  } else if (spec.kind === 'list') {
+    first.value = value.map(toText).join(', ');
+  } else if (spec.kind === 'select') {
+    // 選択肢は、出すたびに今の配列から作り直す（配列が計算の行で変わっても、番号がずれない）。
+    const records = state.values.get(spec.source);
+    first.replaceChildren(
+      element('option', { value: '', textContent: '（選んでください）' }),
+      ...records.map((record, i) => element('option', { value: String(i), textContent: optionText(record) }))
+    );
+    // 計算し直すと要素は作り直されることがあるので、中身で探す。
+    const key = JSON.stringify(value);
+    const index = records.findIndex((record) => JSON.stringify(record) === key);
+    first.value = index >= 0 ? String(index) : '';
+  } else {
+    first.value = toText(value);
+  }
+}
+
+/**
+ * 欄に今の値（手で直した値を含む）を出す。editing は打っている途中の名前で、その欄は
+ * 書き換えない（カーソルが飛んだり、打ちかけのカンマが消えたりしないように）。
+ */
+function refreshFields(editing = null) {
+  const wraps = $('fields').children;
+  state.fields.forEach((spec, index) => {
+    if (spec.name === editing) return;
+    showFieldValue(spec, wraps[index], valueOf(spec.name, state.values, state.overrides));
+  });
+  const times = meetingTimes(state.values, state.overrides);
+  if (editing !== '会議開始日時') {
+    const parts = splitDateTime(times.start);
+    $('date').value = parts ? parts.date : '';
+    $('time').value = parts ? parts.time : '';
+  }
+  if (editing !== '会議の長さ') $('duration').value = String(times.minutes);
+  const { to, cc } = recipientsOf(state.values, state.overrides);
+  if (editing !== '宛先') $('to').value = to.join(', ');
+  if (editing !== 'CC') $('cc').value = cc.join(', ');
+}
+
+function recompute() {
+  state.values = computeValues(state.rules, state.read, { overrides: state.overrides }).values;
+}
+
+/** 設定や読んだページが変わったら、欄を作り直す。 */
+function rebuild() {
+  recompute();
+  renderFields();
+  refreshFields();
+  updateMail();
+}
+
+// 欄を手で直したら、その値を使って計算し直す。打っている間（input）はその欄を書き換えず、
+// 確定したとき（change）に、整えた形で出し直す。
+function onEdit(event) {
+  const target = event.target;
+  const wrap = target.closest('[data-field]');
+  let name;
+  if (wrap) {
+    const spec = state.fields.find((field) => field.name === wrap.dataset.field);
+    name = spec.name;
+    state.overrides.set(name, fieldValue(spec, wrap));
+  } else if (Object.hasOwn(FIXED_FIELDS, target.id)) {
+    name = FIXED_FIELDS[target.id];
+    if (name === '会議開始日時') {
+      state.overrides.set(name, joinInputDateTime($('date').value, $('time').value));
+    } else if (name === '会議の長さ') {
+      // 空にしたら、手で直す前の長さ（読み取りの設定・既定）に戻す。
+      const minutes = parseMinutes($('duration').value);
+      if (minutes === null) state.overrides.delete(name);
+      else state.overrides.set(name, minutes);
+    } else {
+      state.overrides.set(name, splitAddresses(target.value));
+    }
+  } else {
+    updateMail();
+    return;
+  }
+  recompute();
+  refreshFields(event.type === 'input' ? name : null);
+  updateMail();
+}
+
+/** 設定の問題（式で使われているのに無い名前、など）。 */
+function settingsProblems() {
+  const inTemplate = templateNames(state.templateText);
+  const known = new Set([...state.rules.names, ...inTemplate.map(({ name }) => name)]);
+  const { missing } = computeValues(state.rules, new Map());
+  const problems = missing
+    .filter((name) => !known.has(name))
+    .map((name) => `読み取りの設定の式に、どこにも無い名前があります: ${name}`);
+  inTemplate
+    .filter(({ name, items }) => items.length && !state.rules.names.includes(name))
+    .forEach(({ name, items }) => {
+      problems.push(
+        `雛形の {{${name}.${items[0]}}} の「${name}」が、読み取りの設定にありません`
+      );
     });
-    list.appendChild(wrap);
-  });
-  $('toBox').hidden = emails.length === 0;
+  return problems;
 }
+
+function warnProblems() {
+  const problems = settingsProblems();
+  if (problems.length) warn(problems.join('\n'));
+}
+
+// --- 保存したページを読む ---------------------------------------------------
 
 function clearMeeting() {
   ['joinUrl', 'meetingId', 'passcode'].forEach((id) => {
@@ -240,57 +435,36 @@ function clearMeeting() {
   $('teamsStatus').textContent = '';
 }
 
-/** 読んだページの内容を画面へ入れる。 */
-function applyPage(page) {
-  $('propertyName').value = page.propertyName;
-  $('address').value = page.address;
-  $('contactName').value = page.contactName;
-  $('contactCompany').value = page.contactCompany;
-  $('contactTel').value = page.contactTel;
-  $('contactMobile').value = page.contactMobile;
-  $('inspector').value = page.inspector;
-  state.propertyId = page.propertyId;
-
-  state.inspections = page.inspections;
-  fillInspectionChoices(page.inspections, page.inspectionIndex);
-  $('inspectionName').value =
-    page.inspectionIndex >= 0 ? page.inspections[page.inspectionIndex].name : '';
-  $('date').value = page.date;
-  $('time').value = page.time;
-
-  $('memo').textContent = page.memo;
-  $('memoBox').hidden = !page.memo;
-
-  fillRecipients(page.emails, page.defaultTo);
-  // 別の物件の会議を使い回さない。
-  clearMeeting();
-  updateMail();
-}
-
 async function readPage(file) {
   showMessage('ページを読んでいます…', '#333');
   try {
-    const page = readInspectionPage(await readSavedPage(file), { rules: state.rules });
-    if (!page.propertyName && page.inspections.length === 0) {
+    const { values, warnings } = readInspectionPage(await readSavedPage(file), {
+      rules: state.rules,
+    });
+    if (![...values.values()].some(truthy)) {
       showMessage(
         '物件の情報が見つかりませんでした。委託元のシステムの、物件と検査の情報が載った画面を保存したファイルか、読み取りの設定が今の画面に合っているかを確かめてください。',
         'red'
       );
       return;
     }
-    applyPage(page);
+    state.read = values;
+    // 別の物件で手で直した値や、作った会議を使い回さない。
+    state.overrides = new Map();
+    clearMeeting();
+    rebuild();
     $('pageName').textContent = file.name;
     const missing = [
-      !page.date && '検査日',
-      !page.time && '開始時刻',
-      page.emails.length === 0 && '宛先',
+      !meetingTimes(state.values).start && '会議開始日時',
+      recipientsOf(state.values).to.length === 0 && '宛先',
+      ...state.fields
+        .filter((spec) => spec.kind === 'select' && !state.values.get(spec.name))
+        .map((spec) => spec.name),
     ].filter(Boolean);
-    showMessage(
-      missing.length
-        ? `読み取りました。${missing.join('・')}が見つからなかったので、入れてください。`
-        : '読み取りました。内容を確かめてください。',
-      missing.length ? '#b45309' : 'green'
-    );
+    const text = missing.length
+      ? `読み取りました。${missing.join('・')}が見つからなかったので、入れてください。`
+      : '読み取りました。内容を確かめてください。';
+    showMessage([text, ...warnings].join('\n'), missing.length || warnings.length ? '#b45309' : 'green');
   } catch (error) {
     showMessage(error.message, 'red');
   }
@@ -298,42 +472,35 @@ async function readPage(file) {
 
 // --- メール -----------------------------------------------------------------
 
-function formValues() {
-  return {
-    propertyName: $('propertyName').value.trim(),
-    propertyId: state.propertyId || '',
-    address: $('address').value.trim(),
-    inspectionName: $('inspectionName').value.trim(),
-    date: $('date').value,
-    time: $('time').value,
-    durationMinutes: Number($('duration').value),
-    contactName: $('contactName').value.trim(),
-    contactCompany: $('contactCompany').value.trim(),
-    contactTel: $('contactTel').value.trim(),
-    contactMobile: $('contactMobile').value.trim(),
-    to: recipients().to,
-    memo: $('memo').textContent,
-    kinds: state.rules ? state.rules.kinds : [],
-    inspector: $('inspector').value.trim(),
-    joinUrl: $('joinUrl').value.trim(),
-    meetingId: $('meetingId').value,
-    passcode: $('passcode').value,
-  };
-}
-
-function recipients() {
-  const checked = Array.from(document.querySelectorAll('#toList input:checked')).map(
-    (input) => input.value
-  );
-  return {
-    to: [...checked, ...splitAddresses($('extraTo').value)],
-    cc: splitAddresses($('cc').value),
-  };
+/** 雛形の {{名前}} の値。 */
+function resolve(name) {
+  const times = meetingTimes(state.values, state.overrides);
+  const { to, cc } = recipientsOf(state.values, state.overrides);
+  switch (name) {
+    case '宛先':
+      return to.join(', ');
+    case 'CC':
+      return cc.join(', ');
+    case '会議開始日時':
+      return times.start;
+    case '会議終了日時':
+      return times.end;
+    case '会議の長さ':
+      return String(times.minutes);
+    case '会議URL':
+      return $('joinUrl').value.trim();
+    case '会議ID':
+      return formatMeetingId($('meetingId').value);
+    case 'パスコード':
+      return $('passcode').value.trim();
+    default:
+      return valueOf(name, state.values, state.overrides);
+  }
 }
 
 /** 入力が変わるたびに、件名・本文・リンクを作り直す。 */
 function updateMail() {
-  const event = eventContent(formValues());
+  const event = eventContent();
   $('eventPreview').textContent =
     event.subject || event.body
       ? `${event.subject}\n\n${event.body}`
@@ -349,11 +516,10 @@ function updateMail() {
     note.textContent = '雛形が設定されると、ここに文面が出ます。';
     return;
   }
-  const form = formValues();
-  const mail = composeMail(state.templateText, buildFields(form));
+  const mail = composeMail(state.templateText, resolve);
   $('subject').value = mail.subject;
   $('body').value = mail.body;
-  const url = mailtoUrl({ ...recipients(), ...mail });
+  const url = mailtoUrl({ ...recipientsOf(state.values, state.overrides), ...mail });
   link.href = url;
   link.setAttribute('aria-disabled', 'false');
   $('copyBtn').disabled = false;
@@ -361,7 +527,7 @@ function updateMail() {
   const notes = [];
   if (!mail.subject) notes.push('件名が空です（雛形の「メールの件名：」）。');
   if (!mail.body) notes.push('本文が空です（雛形の「メールの本文：」）。');
-  if (!form.joinUrl) notes.push('Teams 会議のリンクがまだ入っていません。');
+  if (!$('joinUrl').value.trim()) notes.push('Teams 会議のリンクがまだ入っていません。');
   if (url.length > LONG_MAILTO) {
     notes.push(
       'リンクが長いため、メールソフトによっては本文が途中で切れたり開けなかったりします。' +
@@ -437,22 +603,23 @@ async function saveMicrosoft() {
  * Teams 会議の予定に書く件名と本文。雛形の「予定の件名：」「予定の本文：」から作る
  * （決まった文は入れない。雛形が無ければ空）。
  */
-function eventContent(form) {
+function eventContent() {
   return state.templateText === null
     ? { subject: '', body: '' }
-    : composeEvent(state.templateText, buildFields(form));
+    : composeEvent(state.templateText, resolve);
 }
 
 async function createMeeting() {
-  const form = formValues();
+  const slot = meetingTimes(state.values, state.overrides);
+  const parts = splitDateTime(slot.start) || {};
   let times;
   try {
-    times = eventTimes(form.date, form.time, form.durationMinutes);
+    times = eventTimes(parts.date, parts.time, slot.minutes);
   } catch (error) {
     showMessage(error.message, 'red');
     return;
   }
-  const content = eventContent(form);
+  const content = eventContent();
   if (!content.subject) {
     showMessage(
       state.templateText === null
@@ -562,12 +729,8 @@ async function prepare() {
   $('readerBtn').addEventListener('click', chooseReader);
   connectTemplatePreview($('readerName'), `${TOOL_API}/reader/preview`);
   bindPageReading();
-  $('inspection').addEventListener('change', (e) => {
-    useInspection(e.target.value);
-    updateMail();
-  });
-  $('mailForm').addEventListener('input', updateMail);
-  $('mailForm').addEventListener('change', updateMail);
+  $('mailForm').addEventListener('input', onEdit);
+  $('mailForm').addEventListener('change', onEdit);
   $('teamsBtn').addEventListener('click', createMeeting);
   $('msSaveBtn').addEventListener('click', saveMicrosoft);
   $('microsoftBox').addEventListener('toggle', loadFederation);
@@ -577,6 +740,8 @@ async function prepare() {
   const notices = [];
   const collect = (text) => notices.push(text);
   await Promise.all([loadTemplate(collect), loadReader(collect), loadMicrosoft()]);
+  notices.push(...settingsProblems());
+  rebuild();
   if (notices.length) warn(notices.join('\n'));
   loadFederation();
 }

@@ -1,61 +1,72 @@
-// 読み取りの設定（委託元の画面のどこに何があるか）を読む。
+// 読み取りの設定（委託元の画面のどこに何があるか、読んだものから何を計算するか）を読む。
 //
-// 委託元のシステムの画面の作り（見出しの文言・class・id）は公開リポジトリに
-// 載せず、Drive の Google ドキュメントに書いておく。ここにあるのは書式と、
-// それを読む仕組みだけ。書式は 1 行に 1 つの「名前：値」（区切りは全角・半角の
-// どちらのコロンでもよく、最初のコロンで区切る）。空の行と、# で始まる行は読まない。
+// 委託元のシステムの画面の作り（見出しの文言・class・id）と、案内する工程の選び方は
+// 公開リポジトリに載せず、Drive の Google ドキュメントに書く。ここにあるのは書式と、
+// それを読む仕組みだけ。1 行に 1 つ。空の行と、# で始まる行は読まない。
 //
-//   物件名：<見出しのセルの文言>
-//   工程：<工程の名前のセルの CSS セレクタ>
-//   …
+//   名前：場所[：型]          読み取り（場所は「見出しの文字」「css:セレクタ」「/見出しの正規表現/」）
+//   名前 = 式[：型]           計算（式は expression.js）。空白で始まる次の行は、前の式の続き
 //
-// 値の種類は名前ごとに決まっている（RULES）。見出しは、その文字と同じセルを探して
-// 隣のセルを読む。CSS セレクタと正規表現は、ここで確かめて、壊れていれば知らせる。
+// 名前の後ろに [] を付けると配列、[].項目 を付けると項目を持つ配列の項目になる。
+// 型は「文字」「日時」「分」（value-types.js）。CSS セレクタ・正規表現・式は、ここで
+// 確かめて、壊れていれば知らせる（その行だけ飛ばし、残りは使う）。
 
-/** 名前 → [読み取った結果での置き場所, 値の種類]。 */
-const RULES = Object.freeze({
-  物件名: ['labels.propertyName', 'label'],
-  物件ID: ['labels.propertyId', 'label'],
-  住所: ['labels.address', 'label'],
-  会社名: ['labels.contactCompany', 'label'],
-  担当者名: ['labels.contactName', 'label'],
-  担当者TEL: ['labels.contactTel', 'label'],
-  担当者携帯TEL: ['labels.contactMobile', 'label'],
-  宛先: ['emailLabel', 'regex'],
-  連絡欄: ['memo', 'css'],
-  本人: ['me', 'regex'],
-  工程: ['rows.name', 'css'],
-  予定日時: ['rows.date', 'css'],
-  検査員: ['rows.inspector', 'css'],
-  リモート検査: ['rows.remote', 'css'],
-  リモート検査の印: ['rows.remoteMark', 'text'],
-  // 検査の呼び名（「配筋、躯体、防水」）。工程の名前に含まれる最初のものが {{検査種別}}。
-  検査種別: ['kinds', 'list'],
-});
+import { ExpressionError, parseExpression } from './expression.js';
+import { TYPES } from './value-types.js';
 
-export const RULE_NAMES = Object.freeze(Object.keys(RULES));
-
-const KIND_NAMES = { css: 'CSS セレクタ', regex: '正規表現' };
-
-/** 何も読まない設定（設定が無いとき）。 */
-export function emptyRules() {
-  return { labels: {}, emailLabel: null, memo: '', me: null, rows: {}, kinds: [] };
-}
+// 名前の書き方: 名前 / 名前[] / 名前[].項目
+const NAME = /^([^:：=[\]\s.][^:：=[\]]*?)\s*(\[\])?(?:\.([^:：=[\].]+?))?$/;
+const TYPE_SUFFIX = new RegExp(`\\s*[:：]\\s*(${TYPES.join('|')})\\s*$`);
 
 // Google ドキュメントは、打った引用符を飾りの引用符（“ ” ‘ ’）に変えることがある。
-// CSS セレクタの [id$="…"] などが壊れないよう、まっすぐな引用符に戻す。
+// CSS セレクタの [id$="…"] や式の "文字" が壊れないよう、まっすぐな引用符に戻す。
 function straightQuotes(text) {
   return text.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'");
 }
 
-function check(kind, value, fragment) {
-  if (kind === 'css') {
-    fragment.querySelector(value); // 壊れていれば SyntaxError
-    return value;
+// 行の末尾の「：型」を外す。
+function splitType(text) {
+  const match = TYPE_SUFFIX.exec(text);
+  return match ? [text.slice(0, match.index).trim(), match[1]] : [text.trim(), null];
+}
+
+function parsePlace(text, fragment) {
+  const css = /^css\s*[:：]\s*(.+)$/i.exec(text);
+  if (css) {
+    try {
+      fragment.querySelector(css[1]); // 壊れていれば SyntaxError
+    } catch {
+      throw new ExpressionError(`CSS セレクタが読めません: ${css[1]}`);
+    }
+    return { kind: 'css', selector: css[1] };
   }
-  if (kind === 'regex') return new RegExp(value);
-  if (kind === 'list') return value.split(/[、，,\s]+/).filter(Boolean);
-  return value;
+  const regex = /^\/(.+)\/([a-z]*)$/.exec(text);
+  if (regex) {
+    try {
+      return { kind: 'regex', pattern: new RegExp(regex[1], regex[2].replace(/[gy]/g, '')) };
+    } catch {
+      throw new ExpressionError(`正規表現が読めません: ${text}`);
+    }
+  }
+  return { kind: 'label', label: text };
+}
+
+// 1 行（続きの行をつないだもの）を読む。
+function parseLine(line, fragment) {
+  const sep = /[:：=]/.exec(line);
+  if (!sep) throw new ExpressionError('「名前：場所」か「名前 = 式」の形ではありません');
+  const name = NAME.exec(line.slice(0, sep.index).trim());
+  if (!name) throw new ExpressionError(`名前が読めません: ${line.slice(0, sep.index).trim()}`);
+  const [, base, brackets, item] = name;
+  if (item && !brackets) throw new ExpressionError('項目は「名前[].項目」の形で書きます');
+  const [body, type] = splitType(line.slice(sep.index + 1));
+  if (!body) return null; // 値の無い行は読まない
+  const head = { name: base, array: Boolean(brackets), item: item || null, type };
+  if (sep[0] === '=') {
+    if (item) throw new ExpressionError('計算の行には項目を付けられません（「名前 = 式」）');
+    return { ...head, kind: 'calc', ast: parseExpression(body) };
+  }
+  return { ...head, kind: 'read', place: parsePlace(body, fragment) };
 }
 
 /**
@@ -63,44 +74,50 @@ function check(kind, value, fragment) {
  *
  * @param {string} text
  * @param {Document} [doc] CSS セレクタを確かめる文書（テスト用）
- * @returns {{ rules: object, unknown: string[], errors: string[] }}
- *   unknown は知らない名前、errors は読めなかった行の説明。どちらも、その行を
- *   飛ばして残りを使う。
+ * @returns {{ rules: { reads: object[], calcs: object[], names: string[] }, errors: string[] }}
+ *   names は名前を書いた順（同じ名前は最初の 1 つ）。errors は読めなかった行の説明で、
+ *   その行を飛ばして残りを使う。
  */
 export function parseReadingRules(text, doc = document) {
   const rules = emptyRules();
-  const unknown = [];
   const errors = [];
   const fragment = doc.createDocumentFragment();
+  // 空白で始まる行は、前の行（計算の式）の続き。
+  const lines = [];
   String(text || '')
     .split(/\r?\n/)
     .forEach((raw) => {
-      const line = raw.trim();
+      const line = straightQuotes(raw).trim();
       if (!line || line.startsWith('#')) return;
-      const match = /^([^:：]+)[:：](.*)$/.exec(line);
-      if (!match) {
-        errors.push(`「名前：値」の形ではありません: ${line}`);
-        return;
-      }
-      const name = match[1].trim();
-      const value = straightQuotes(match[2].trim());
-      const rule = Object.hasOwn(RULES, name) ? RULES[name] : null;
-      if (!rule) {
-        unknown.push(name);
-        return;
-      }
-      if (!value) return;
-      const [path, kind] = rule;
-      let checked;
-      try {
-        checked = check(kind, value, fragment);
-      } catch {
-        errors.push(`「${name}」の${KIND_NAMES[kind]}が読めません: ${value}`);
-        return;
-      }
-      const [group, key] = path.split('.');
-      if (key) rules[group][key] = checked;
-      else rules[group] = checked;
+      if (/^[\s　]/.test(raw) && lines.length) lines[lines.length - 1] += ` ${line}`;
+      else lines.push(line);
     });
-  return { rules, unknown, errors };
+
+  const arrays = new Map(); // 名前 → 項目を持つか（同じ名前の書き方がそろっているかを見る）
+  lines.forEach((line) => {
+    let rule;
+    try {
+      rule = parseLine(line, fragment);
+    } catch (error) {
+      errors.push(`${error.message}: ${line}`);
+      return;
+    }
+    if (!rule) return;
+    if (rule.kind === 'read' && rule.array) {
+      const hasItems = rule.item !== null;
+      if (arrays.has(rule.name) && arrays.get(rule.name) !== hasItems) {
+        errors.push(`「${rule.name}[]」と「${rule.name}[].項目」は一緒に使えません: ${line}`);
+        return;
+      }
+      arrays.set(rule.name, hasItems);
+    }
+    (rule.kind === 'read' ? rules.reads : rules.calcs).push(rule);
+    if (!rules.names.includes(rule.name)) rules.names.push(rule.name);
+  });
+  return { rules, errors };
+}
+
+/** 何も読まない設定（設定が無いとき）。 */
+export function emptyRules() {
+  return { reads: [], calcs: [], names: [] };
 }

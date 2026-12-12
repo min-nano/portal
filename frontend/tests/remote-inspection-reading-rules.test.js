@@ -1,106 +1,96 @@
 // @vitest-environment jsdom
 //
-// 読み取りの設定（Drive の Google ドキュメントに書く「名前：値」の行）の読み方。
-// 例の値は架空のもの（委託元のシステムの画面の作りは書かない）。
+// 読み取りの設定（remote-inspection-mail/reading-rules.js）。例はすべて架空。
 
 import { describe, expect, it } from 'vitest';
-import {
-  RULE_NAMES,
-  emptyRules,
-  parseReadingRules,
-} from '../src/remote-inspection-mail/reading-rules.js';
+import { emptyRules, parseReadingRules } from '../src/remote-inspection-mail/reading-rules.js';
 
-describe('読み取りの設定', () => {
-  it('名前ごとに、見出し・CSS セレクタ・正規表現・文字として読む', () => {
-    const { rules, unknown, errors } = parseReadingRules(
+describe('読み取りの行', () => {
+  it('場所は見出し・css:・/見出しの正規表現/。型は末尾の「：型」', () => {
+    const { rules, errors } = parseReadingRules(
       [
         '物件名：案件名',
-        '物件ID: 案件番号', // 半角のコロンでもよい
-        '住所：所在地',
-        '会社名：施工会社',
-        '担当者名：担当者',
-        '担当者TEL：電話',
-        '担当者携帯TEL：携帯',
-        '宛先：^通知先\\d+$',
-        '連絡欄：.notes-body',
-        '本人：ログイン中：(\\S+)', // 区切りは最初のコロン
-        '工程：td.step-name',
-        '予定日時：td.step-date',
-        '検査員：td.step-who span',
-        'リモート検査：td.step-remote',
-        'リモート検査の印：○',
-        '検査種別：配筋、躯体,防水 外観', // 区切りは読点・カンマ・空白
-      ].join('\r\n')
+        '連絡欄：css:.notes-body',
+        '通知先[]：/^通知先\\d+$/g',
+        '工程[].日時：CSS：td.step-date：日時',
+        '時間：検査時間:分',
+        '見出し：受付：番号',
+      ].join('\n')
     );
-    expect(unknown).toEqual([]);
     expect(errors).toEqual([]);
-    expect(rules.labels).toEqual({
-      propertyName: '案件名',
-      propertyId: '案件番号',
-      address: '所在地',
-      contactCompany: '施工会社',
-      contactName: '担当者',
-      contactTel: '電話',
-      contactMobile: '携帯',
-    });
-    expect(rules.kinds).toEqual(['配筋', '躯体', '防水', '外観']);
-    expect(rules.emailLabel.test('通知先12')).toBe(true);
-    expect(rules.memo).toBe('.notes-body');
-    expect(rules.me.exec('ログイン中：検査')[1]).toBe('検査');
-    expect(rules.rows).toEqual({
-      name: 'td.step-name',
-      date: 'td.step-date',
-      inspector: 'td.step-who span',
-      remote: 'td.step-remote',
-      remoteMark: '○',
-    });
-  });
-
-  it('空の行・# の行・値の無い行は読まない', () => {
-    const { rules, unknown, errors } = parseReadingRules('\n# メモ\n  \n物件名：\n');
-    expect(rules).toEqual(emptyRules());
-    expect(unknown).toEqual([]);
-    expect(errors).toEqual([]);
+    expect(rules.reads).toEqual([
+      { name: '物件名', array: false, item: null, type: null, kind: 'read', place: { kind: 'label', label: '案件名' } },
+      { name: '連絡欄', array: false, item: null, type: null, kind: 'read', place: { kind: 'css', selector: '.notes-body' } },
+      { name: '通知先', array: true, item: null, type: null, kind: 'read', place: { kind: 'regex', pattern: /^通知先\d+$/ } },
+      { name: '工程', array: true, item: '日時', type: '日時', kind: 'read', place: { kind: 'css', selector: 'td.step-date' } },
+      { name: '時間', array: false, item: null, type: '分', kind: 'read', place: { kind: 'label', label: '検査時間' } },
+      // 型でない「：…」は場所の一部。
+      { name: '見出し', array: false, item: null, type: null, kind: 'read', place: { kind: 'label', label: '受付：番号' } },
+    ]);
+    expect(rules.names).toEqual(['物件名', '連絡欄', '通知先', '工程', '時間', '見出し']);
   });
 
   it('Google ドキュメントが変えた飾りの引用符を、まっすぐに戻す', () => {
+    const { rules } = parseReadingRules('検査員：css:[id$=“Name”]\n種別 = 名前 = ‘x’');
+    expect(rules.reads[0].place.selector).toBe('[id$="Name"]');
+  });
+});
+
+describe('計算の行', () => {
+  it('「名前 = 式」。空白で始まる行は前の式の続き。型も付けられる', () => {
     const { rules, errors } = parseReadingRules(
-      '検査員：[id$=“Name”] span\nリモート検査：[data-k=‘x’]'
+      ['対象 = 工程[進捗 = "x"][0]', '  または 工程[-1]', '開始 = 対象.日時：日時', '宛先[] = 連絡欄[/@/g]'].join('\n')
     );
     expect(errors).toEqual([]);
-    expect(rules.rows.inspector).toBe('[id$="Name"] span');
-    expect(rules.rows.remote).toBe("[data-k='x']");
+    expect(rules.calcs.map(({ name, array, type, ast }) => [name, array, type, ast.type])).toEqual([
+      ['対象', false, null, 'or'],
+      ['開始', false, '日時', 'member'],
+      ['宛先', true, null, 'extract'],
+    ]);
   });
 
-  it('知らない名前と、読めない行は知らせ、残りは使う', () => {
-    const { rules, unknown, errors } = parseReadingRules(
+  it('全角の空白で始まる行も続き。最初の行が空白で始まれば、ふつうの行', () => {
+    const { rules } = parseReadingRules('  a = "x"\nb = "y"\n　または "z"');
+    expect(rules.calcs.map((rule) => rule.ast.type)).toEqual(['string', 'or']);
+  });
+});
+
+describe('読まない行と、読めない行', () => {
+  it('空の行・# の行・値の無い行は読まない', () => {
+    const { rules, errors } = parseReadingRules('\n# メモ\n物件名：\n種別 = ：日時\n');
+    expect(rules).toEqual(emptyRules());
+    expect(errors).toEqual([]);
+  });
+
+  it('読めない行は理由を添えて知らせ、残りは使う', () => {
+    const { rules, errors } = parseReadingRules(
       [
-        '物件の名前：案件名',
-        'constructor：x', // 名前の表にない（Object の持ち物でもない）
-        '区切りの無い行',
-        '工程：td[',
-        '宛先：(',
-        '住所：所在地',
+        'コロンの無い行',
+        '：場所',
+        'a.b：場所',
+        'a[].b = "x"',
+        'x：css:[[[',
+        'y：/(/',
+        'z = 工程[',
+        '工程[]：css:td',
+        '工程[].名前：css:td',
+        '物件名：案件名',
       ].join('\n')
     );
-    expect(unknown).toEqual(['物件の名前', 'constructor']);
     expect(errors).toEqual([
-      '「名前：値」の形ではありません: 区切りの無い行',
-      '「工程」のCSS セレクタが読めません: td[',
-      '「宛先」の正規表現が読めません: (',
+      '「名前：場所」か「名前 = 式」の形ではありません: コロンの無い行',
+      '名前が読めません: : ：場所',
+      '項目は「名前[].項目」の形で書きます: a.b：場所',
+      '計算の行には項目を付けられません（「名前 = 式」）: a[].b = "x"',
+      'CSS セレクタが読めません: [[[: x：css:[[[',
+      '正規表現が読めません: /(/: y：/(/',
+      '名前か "文字" を書きます（式の終わり のところ）: z = 工程[',
+      '「工程[]」と「工程[].項目」は一緒に使えません: 工程[].名前：css:td',
     ]);
-    expect(rules.labels).toEqual({ address: '所在地' });
-    expect(rules.rows).toEqual({});
-    expect(rules.emailLabel).toBeNull();
+    expect(rules.names).toEqual(['工程', '物件名']);
   });
 
   it('何も無ければ、何も読まない設定', () => {
-    expect(parseReadingRules('').rules).toEqual(emptyRules());
-    expect(parseReadingRules(null).rules).toEqual(emptyRules());
-  });
-
-  it('使える名前の一覧', () => {
-    expect(RULE_NAMES).toContain('物件名');
-    expect(RULE_NAMES).toContain('リモート検査の印');
+    expect(parseReadingRules(undefined).rules).toEqual(emptyRules());
   });
 });
