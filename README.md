@@ -84,7 +84,7 @@ Firebase Hosting  ──  /api/** リライト  ──▶  Cloud Run (portal-api
 
    ここまで済んだら `main` へ push します。本番がデプロイされ、`https://<SITE_ID>.web.app/api/healthz` が `{"status":"ok"}` を返せば動いています。
 
-PR ごとのプレビュー環境（[9.](docs/setup.md#9-pr-プレビューgithubworkflowspreviewyml)）は、上の変数がそろえば動きます。Claude による PR レビューを使うなら、別の設定（Claude Console の WIF とリポジトリ変数）が要ります（[docs/pr-review.md](docs/pr-review.md)）。
+PR ごとのプレビュー環境（[9.](docs/setup.md#9-pr-プレビューgithubworkflowspreviewyml)）は、上の変数がそろえば動きます。Claude による PR レビューを使うなら、別の設定（Claude Console の WIF とリポジトリ変数。任意で、クレジットが足りないときの OAuth トークン）が要ります（[docs/pr-review.md](docs/pr-review.md)）。
 
 ## ローカル開発
 
