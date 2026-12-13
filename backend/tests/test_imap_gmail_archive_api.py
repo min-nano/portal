@@ -273,16 +273,28 @@ def test_delete_keeps_only_the_drive_folders_until_the_job_cleans_up(client, env
     assert doc["drive_export_old_folders"] == old_folders and doc["host"] == "imap.mail.me.com"
 
 
+def allow_any_folder(monkeypatch):
+    from app import google_drive
+    from app.mail_archive import drive_export
+
+    monkeypatch.setattr(google_drive, "delegated_scoped_session", lambda email, scopes: "session")
+    monkeypatch.setattr(drive_export, "check_folder", lambda session, folder_id: {"id": folder_id, "name": "受け箱"})
+
+
+FOLDER = {"id": "f1", "name": "受け箱"}
+
+
 def test_delete_keeps_a_mark_while_the_export_is_on_even_without_a_folder_yet(client, env, monkeypatch):
-    """書き出しの途中で消されても、ジョブが作ったフォルダを書き留められるように、印を残す。"""
-    client.put(f"{URL}/settings", json=body(driveExport=True))
+    """初めての書き出しの途中で消されても、ジョブが書いたフォルダを書き留められるように、印を残す。"""
+    allow_any_folder(monkeypatch)
+    client.put(f"{URL}/settings", json=body(driveExport=True, driveExportFolder=FOLDER))
     # 書き出しのジョブが無い環境では、片付ける人がいないので残さない。
     client.delete(f"{URL}/settings")
     assert env.docs == {}
     monkeypatch.setenv("MAIL_ARCHIVE_DRIVE_EXPORT_JOB", "projects/p/locations/r/jobs/mail-archive-drive-export")
     client.delete(f"{URL}/settings")  # 設定が無ければ、印も作らない
     assert env.docs == {}
-    client.put(f"{URL}/settings", json=body(driveExport=True))
+    client.put(f"{URL}/settings", json=body(driveExport=True, driveExportFolder=FOLDER))
     client.delete(f"{URL}/settings")
     removed_at = env.docs[TEST_EMAIL]["removed_at"]
     assert removed_at.tzinfo is UTC and env.docs[TEST_EMAIL] == {"removed": True, "removed_at": removed_at}
@@ -463,12 +475,13 @@ def test_a_failing_folder_list_is_a_readable_error(client, env, monkeypatch):
     assert env.mailboxes[-1].logged_out  # 失敗しても接続は閉じる
 
 
-def test_drive_export_is_off_until_chosen_and_kept_when_not_sent(client, env):
+def test_drive_export_is_off_until_chosen_and_kept_when_not_sent(client, env, monkeypatch):
+    allow_any_folder(monkeypatch)
     view = client.get(f"{URL}/settings").json()
     assert (view["driveExport"], view["driveExportResult"], view["driveExportFolderId"]) == (False, None, "")
     view = client.put(f"{URL}/settings", json=body()).json()
     assert view["driveExport"] is False and env.docs[TEST_EMAIL]["drive_export_enabled"] is False
-    view = client.put(f"{URL}/settings", json=body(password=None, driveExport=True)).json()
+    view = client.put(f"{URL}/settings", json=body(password=None, driveExport=True, driveExportFolder=FOLDER)).json()
     assert view["driveExport"] is True and env.docs[TEST_EMAIL]["drive_export_enabled"] is True
     # 送られてこなければ（古い画面など）、今の選択のまま。
     client.put(f"{URL}/settings", json=body(password=None))
@@ -519,7 +532,7 @@ def test_the_drive_export_folder_can_be_chosen_and_reset(client, env, monkeypatc
     ).json()
     assert view["driveExportTarget"] == {"id": "f9", "name": "受け箱"}
     assert checked == [(f"session:{TEST_EMAIL}", "f9")]
-    # 送られてこなければ今のまま、null なら既定のフォルダへ。
+    # 送られてこなければ今のまま、null なら選ばない。
     client.put(f"{URL}/settings", json=body(password=None))
     assert env.docs[TEST_EMAIL]["drive_export_target"] == {"id": "f9", "name": "受け箱"}
     # 同じフォルダなら確かめ直さない（消されていても、ほかの設定を保存できる）。
@@ -528,6 +541,11 @@ def test_the_drive_export_folder_can_be_chosen_and_reset(client, env, monkeypatc
     assert env.docs[TEST_EMAIL]["drive_export_target"] == {"id": "f9", "name": "受け箱"}
     view = client.put(f"{URL}/settings", json={**body(password=None), "driveExportFolder": None}).json()
     assert view["driveExportTarget"] is None and env.docs[TEST_EMAIL]["drive_export_target"] is None
+    # 既定のフォルダは無いので、フォルダを選ばずに「する」にはできない。
+    for sent in (body(password=None, driveExport=True), {**body(password=None, driveExport=True), "driveExportFolder": None}):
+        resp = client.put(f"{URL}/settings", json=sent)
+        assert resp.status_code == 400 and "フォルダを選んでください" in resp.json()["error"]
+    assert env.docs[TEST_EMAIL]["drive_export_enabled"] is False
     # 使えないフォルダ・形の違うものは保存しない。
     resp = client.put(f"{URL}/settings", json=body(password=None, driveExport=True, driveExportFolder={"id": "gone"}))
     assert resp.status_code == 400 and "見つかりません" in resp.json()["error"]

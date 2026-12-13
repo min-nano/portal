@@ -4,20 +4,18 @@
 
   1. IMAP の受信トレイと、設定で「送信済み」にしたフォルダを読み取り専用で開き、
      drive_export.LOOKBACK_DAYS 日前（その日を含む）から届いたメールを探す
-  2. 書き出し先のフォルダ（利用者が画面で選んだもの。選んでいなければ、マイドライブの直下の
-     専用のフォルダ。無ければ作る）で、ジョブがこの利用者のために作ってから RETENTION_DAYS 日
-     たったファイルを消す（既定のフォルダでは完全に、選んだフォルダではゴミ箱へ）
+  2. 書き出し先のフォルダ（利用者が画面で選んだもの。選んでいなければ書き出さない）で、
+     ジョブがこの利用者のために作ってから RETENTION_DAYS 日たったファイルをゴミ箱へ移す
   3. まだ書き出していないメールを、1 通 1 つの JSON と、添付ファイルごとの別のファイルにして書く
      （添付を先に書き、JSON を最後に書く。JSON があれば書き出し済みとみなす）
 
 IMAP 側には手を付けない。Gmail にも触れない（Gmail へ移すのはコピーのジョブ）。
 前回の結果は Firestore の drive_export に、使ったフォルダは drive_export_folder_id・
-drive_export_folder_default（既定のフォルダか）・drive_export_folder_drive（共有ドライブの id）に残す
-（選んだフォルダは drive_export_target）。
+drive_export_folder_drive（共有ドライブの id）に残す（選んだフォルダは drive_export_target）。
 
 書き出し先を変えたら、前のフォルダは drive_export_old_folders に移し、そこにジョブが書いたファイルも
 作ってから RETENTION_DAYS 日たったら消す（無くなったらフォルダを忘れる）。
-書き出しを無効に戻した利用者で、フォルダが残っている人は、古いファイルを消すだけを行う（cleanup_user）。
+書き出しを無効に戻した（フォルダの選択を外した場合も含む）利用者で、フォルダが残っている人は、古いファイルを消すだけを行う（cleanup_user）。
 
 コピー・削除のジョブの処理中の印は取らない。メールを読むだけで、移したり消したりしないので、
 同じ利用者のコピーや削除と同時に動いても互いに困らない。この書き出しが 2 つ同時に動いた
@@ -46,7 +44,13 @@ def _now() -> datetime:
 
 
 def is_enabled(settings: dict) -> bool:
-    return bool(settings.get("drive_export_enabled") and settings.get("password_set") and settings.get("host"))
+    """書き出す人か。書き出し先のフォルダを選んでいない人には書き出さない（既定のフォルダは作らない）。"""
+    return bool(
+        settings.get("drive_export_enabled")
+        and settings.get("drive_export_target")
+        and settings.get("password_set")
+        and settings.get("host")
+    )
 
 
 def needs_cleanup(settings: dict) -> bool:
@@ -63,14 +67,13 @@ def export_folders(settings: dict) -> list[dict]:
 
 @dataclass(frozen=True)
 class Folder:
-    """書き出し先のフォルダ: id・既定のフォルダ（ジョブが作る・探すもの）か・共有ドライブの id（マイドライブなら None）。"""
+    """書き出し先のフォルダ: id・共有ドライブの id（マイドライブなら None）。"""
 
     id: str
-    default: bool
     drive: str | None = None
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "default": self.default, "drive": self.drive}
+        return {"id": self.id, "drive": self.drive}
 
 
 def _remembered(settings: dict) -> Folder | None:
@@ -78,14 +81,13 @@ def _remembered(settings: dict) -> Folder | None:
     folder_id = settings.get("drive_export_folder_id")
     if not folder_id:
         return None
-    default = bool(settings.get("drive_export_folder_default", True))
-    return Folder(folder_id, default, settings.get("drive_export_folder_drive"))
+    return Folder(folder_id, settings.get("drive_export_folder_drive"))
 
 
 def _old_folders(settings: dict) -> list[Folder]:
     """前に使っていて、ジョブのファイルがまだ残っているかもしれないフォルダ。"""
     return [
-        Folder(item["id"], bool(item.get("default")), item.get("drive"))
+        Folder(item["id"], item.get("drive"))
         for item in settings.get("drive_export_old_folders") or []
         if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
     ]
@@ -101,7 +103,6 @@ def folder_fields(current: Folder | None, old: list[Folder]) -> dict:
     """Firestore に残す、今のフォルダと前のフォルダ。"""
     return {
         "drive_export_folder_id": current.id if current else None,
-        "drive_export_folder_default": current.default if current else True,
         "drive_export_folder_drive": current.drive if current else None,
         "drive_export_old_folders": [f.as_dict() for f in old],
     }
@@ -128,7 +129,7 @@ def export_user(email: str, settings: dict, now: datetime, deadline: float) -> t
     before = _remembered(settings)
     resolved = []  # 書き出し先が決まったら _export が入れる（その後で失敗しても、そのフォルダを覚える）
     try:
-        _export(email, settings, before, now, deadline, since, status, resolved)
+        _export(email, settings, now, deadline, since, status, resolved)
     except Exception as e:  # IMAP の接続切れ・ネットワーク・代理トークンなども、この人の失敗として残す
         status["error"] = common.error_text(e)
         if not resolved and before:
@@ -166,7 +167,7 @@ def _expire_quietly(email: str, folder: Folder, now: datetime, status: dict) -> 
     try:
         session = drive_export.session(email)
         files = drive_export.list_files(session, folder.id, folder.drive)
-        _delete_old(session, files, now, status, drive_export.owner_tag(email), folder.default)
+        _delete_old(session, files, now, status, drive_export.owner_tag(email))
     except Exception:  # 書き出しの失敗のほうを結果に残す
         pass
 
@@ -174,8 +175,7 @@ def _expire_quietly(email: str, folder: Folder, now: datetime, status: dict) -> 
 def _retire(session, folder: Folder, owner: str, now: datetime, status: dict) -> bool:
     """もう書き出さないフォルダの古いファイルを消す。ジョブのファイルが無くなったら True（フォルダを忘れてよい）。
 
-    そのとき、既定のフォルダで中が空なら、フォルダもゴミ箱へ移す（30 日は戻せる）。利用者が選んだ
-    フォルダと、ほかのファイルが入ったフォルダは残す。
+    フォルダは利用者が選んだものなので、空になっても残す。
 
     フォルダがゴミ箱にあれば、中のファイルも一緒にゴミ箱にあり、Drive が 30 日で消すので忘れる。
     読めなくなったフォルダ（消された・権限が外された）は、ジョブにはもう片付けられないので、
@@ -188,31 +188,22 @@ def _retire(session, folder: Folder, owner: str, now: datetime, status: dict) ->
         _report(status, LOST_FOLDER)
         return True
     files = drive_export.list_files(session, folder.id, folder.drive)
-    kept = _delete_old(session, files, now, status, owner, folder.default)
-    if any(drive_export.is_mine(item, owner) for item in kept):
-        return False
-    if folder.default and not kept:
-        drive_export.trash(session, folder.id)
-    return True
+    kept = _delete_old(session, files, now, status, owner)
+    return not any(drive_export.is_mine(item, owner) for item in kept)
 
 
-def _export(email, settings, before, now, deadline, since, status, resolved: list) -> None:
+def _export(email, settings, now, deadline, since, status, resolved: list) -> None:
     """書き出す。Drive の準備（書き出し先・古いファイルの削除）を先に行い、IMAP に入れなくても古いファイルは消す。"""
     session = drive_export.session(email)
-    chosen = settings.get("drive_export_target")
-    if chosen:
-        # 利用者が選んだフォルダ。使えなくなっていたら、ほかへは書かずに失敗として残す。
-        checked = drive_export.check_folder(session, chosen["id"])
-        place = Folder(checked["id"], False, checked.get("driveId"))
-    else:
-        reuse = before.id if before and before.default else None  # 選んでいたフォルダは既定として使わない
-        place = Folder(drive_export.ensure_folder(session, reuse, drive_export.owner_tag(email)), True)
+    # 利用者が選んだフォルダ（is_enabled で、選んでいる人だけが来る）。使えなくなっていたら、ほかへは書かずに失敗として残す。
+    checked = drive_export.check_folder(session, settings["drive_export_target"]["id"])
+    place = Folder(checked["id"], checked.get("driveId"))
     resolved.append(place)
     owner = drive_export.owner_tag(email)
     files = drive_export.list_files(session, place.id, place.drive)
-    kept = _delete_old(session, files, now, status, owner, place.default)
+    kept = _delete_old(session, files, now, status, owner)
     done, partial = _written(kept, owner)
-    target = _Target(session, place.id, owner, place.default)
+    target = _Target(session, place.id, owner)
     password = passwords.read_password(email)
     mailbox = imap.connect(settings["host"], settings["username"], password)
     try:
@@ -248,26 +239,22 @@ def cleanup_user(email: str, settings: dict, now: datetime) -> tuple[dict, dict]
 
 @dataclass(frozen=True)
 class _Target:
-    """書き出し先: 本人の代理のセッション・フォルダの id・ファイルの印・既定のフォルダか。"""
+    """書き出し先: 本人の代理のセッション・フォルダの id・ファイルの印。"""
 
     session: object
     folder_id: str
     owner: str
-    default: bool
 
 
-def _remove(session, file_id: str, default: bool) -> None:
-    """ジョブのファイルを消す。既定のフォルダでは完全に、選んだフォルダではゴミ箱へ（30 日は戻せる）。
+def _remove(session, file_id: str) -> None:
+    """ジョブのファイルをゴミ箱へ移す（30 日は戻せる）。
 
-    選んだフォルダは共有ドライブのこともあり、そこでは完全に消すのに管理者の役割が要る。
+    書き出し先は利用者が選んだフォルダで、共有ドライブのこともあり、そこでは完全に消すのに管理者の役割が要る。
     """
-    if default:
-        drive_export.delete(session, file_id)
-    else:
-        drive_export.trash(session, file_id)
+    drive_export.trash(session, file_id)
 
 
-def _delete_old(session, files: list[dict], now: datetime, status: dict, owner: str, default: bool) -> list[dict]:
+def _delete_old(session, files: list[dict], now: datetime, status: dict, owner: str) -> list[dict]:
     """ジョブがこの利用者のために作ってから RETENTION_DAYS 日たったファイルを消し、残りを返す。"""
     limit = now - timedelta(days=drive_export.RETENTION_DAYS)
     kept = []
@@ -279,7 +266,7 @@ def _delete_old(session, files: list[dict], now: datetime, status: dict, owner: 
         old = drive_export.is_mine(item, owner) and created is not None and created < limit
         if old and len(errors) < MAX_DELETE_FAILURES:
             try:
-                _remove(session, item["id"], default)
+                _remove(session, item["id"])
             except Exception as e:  # そのファイルだけの失敗。残りは消し、書き出しも続ける（次の回にやり直す）
                 kept.append(item)
                 errors.append(common.error_text(e))
@@ -356,7 +343,7 @@ def _export_folder(mailbox, target: _Target, folder, since, now, done, partial, 
             continue
         try:
             for file_id in partial.pop(mail, []):
-                _remove(target.session, file_id, target.default)  # 前回の途中で残った添付は、書き直す前に消す
+                _remove(target.session, file_id)  # 前回の途中で残った添付は、書き直す前に消す
             prefix = f"{drive_export.stamp(message, now)}_{mail}"
             exported = drive_export.build(raw, label, message, prefix, _now())
             for attachment in exported.attachments:

@@ -1,17 +1,16 @@
 """直近のメールの Google ドライブへの書き出し（読むのは AI のアシスタントなど。docs/tools/imap-gmail-archive.md）。
 
 Gmail へ移すのは 1 か月より古い送信済み・アーカイブだけなので、届いたばかりのメールは IMAP
-（iCloud メールなど）にしか無い。それを、本人の Drive の専用のフォルダへ、メール 1 通を 1 つの
+（iCloud メールなど）にしか無い。それを、利用者が画面で選んだ Drive のフォルダへ、メール 1 通を 1 つの
 JSON（件名・差出人・宛先・日付・本文のテキスト）と、添付ファイルごとの別のファイルとして
 書き出す（drive_export_job.py が 1 日 1 回）。IMAP 側には手を付けない（読み取り専用で開き、
 本文も BODY.PEEK[] で読む）。
 
   * Drive へは本人の代理（domain-wide delegation）で、スコープは drive。利用者が画面で選んだ
     （ジョブが作っていない）フォルダに書くため、drive.file では足りない。消すのは、ジョブがその
-    利用者のために作った印（OWNER_PROPERTY）のあるファイルと、空になった既定のフォルダ（ゴミ箱へ）
-    だけ。同じフォルダをほかの利用者と共有していても、互いのファイルには触れない。選んだフォルダでは
-    ファイルも完全には消さずにゴミ箱へ移す。フォルダを選ばなければ、マイドライブの直下に既定の
-    フォルダを作る
+    利用者のために作った印（OWNER_PROPERTY）のあるファイルだけで、完全には消さずにゴミ箱へ移す。
+    同じフォルダをほかの利用者と共有していても、互いのファイルには触れない。フォルダを選ばなければ
+    書き出さない（ジョブがフォルダを作ることはない）
   * 書き出したファイルは、作ってから RETENTION_DAYS 日たったらジョブが消す（読む側は、自分が
     作っていないファイルを消せないことが多いため）。読む範囲は LOOKBACK_DAYS 日で、
     RETENTION_DAYS より短いので、消したメールを書き出し直すことはない
@@ -34,8 +33,6 @@ from . import gmail, imap, matching
 
 # 利用者が選んだ（ジョブが作っていない）フォルダにも書くため、drive.file ではなく drive が要る。
 SCOPES = [google_drive.DRIVE_SCOPE]
-# 書き出し先を選んでいないときに、本人のマイドライブの直下に作るフォルダの名前。
-FOLDER_NAME = "直近のメール（ポータルの書き出し）"
 # 何日前（その日を含む）からのメールを書き出すか。1 日 1 回のジョブが 1〜2 回動かなくても取りこぼさない幅。
 LOOKBACK_DAYS = 3
 # 書き出したファイルを、作ってから何日で消すか。LOOKBACK_DAYS より長くとる（消したものを書き出し直さない）。
@@ -414,44 +411,6 @@ def folder_state(session, folder_id: str) -> str:
     return "trashed" if resp.json().get("trashed") else "ok"
 
 
-def ensure_folder(session, folder_id: str | None, owner: str) -> str:
-    """既定の書き出し先のフォルダの id。覚えている id が使えなければ、印で探し、無ければ作る。
-
-    探すのは、ジョブがこの利用者のために作った（印のある）マイドライブの直下のフォルダだけ。利用者が
-    同じ名前で作ったフォルダは使わない（既定のフォルダは、空になるとゴミ箱へ移すため）。
-    ゴミ箱に入れられたフォルダは使わず、作り直す。
-    """
-    if folder_id:
-        resp = _send(
-            session, "GET", f"{_FILES}/{folder_id}", "フォルダの確認", allow=(403, 404), params={"fields": "id,trashed"}
-        )
-        if resp.status_code == 200 and not resp.json().get("trashed"):
-            return folder_id
-    query = (
-        f"properties has {{ key='{OWNER_PROPERTY}' and value='{owner}' }} and mimeType = '{_FOLDER_MIME}'"
-        " and 'root' in parents and trashed = false"
-    )
-    found = _send(
-        session, "GET", _FILES, "フォルダの検索", params={"q": query, "fields": "files(id)", "pageSize": 10}
-    ).json().get("files", [])
-    if found:
-        return found[0]["id"]
-    created = _send(
-        session,
-        "POST",
-        _FILES,
-        "フォルダの作成",
-        params={"fields": "id"},
-        json={
-            "name": FOLDER_NAME,
-            "mimeType": _FOLDER_MIME,
-            "parents": ["root"],
-            "properties": {OWNER_PROPERTY: owner},
-        },
-    ).json()
-    return created["id"]
-
-
 def list_files(session, folder_id: str, drive_id: str | None = None) -> list[dict]:
     """フォルダの中のファイル（利用者やほかの人が置いたものも含む）。id・name・createdTime・properties。
 
@@ -516,8 +475,3 @@ def trash(session, file_id: str) -> None:
         params={"supportsAllDrives": "true"},
         json={"trashed": True},
     )
-
-
-def delete(session, file_id: str) -> None:
-    """ファイルを完全に消す（既定のフォルダの、このジョブが作ったものだけ。既に無ければ何もしない）。"""
-    _send(session, "DELETE", f"{_FILES}/{file_id}", "ファイルの削除", allow=(404,), params={"supportsAllDrives": "true"})

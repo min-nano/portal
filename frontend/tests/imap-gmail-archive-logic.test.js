@@ -90,11 +90,13 @@ describe('保存する中身', () => {
     });
     expect(describeDriveTarget({ id: 'f9', name: '受け箱' })).toBe('「受け箱」');
     expect(describeDriveTarget({ id: 'f9', name: '' })).toBe('「f9」');
-    expect(describeDriveTarget(null)).toContain('既定');
+    expect(describeDriveTarget(null)).toBe('選んでいません');
   });
 
-  it('Google ドライブへの書き出しは、選んだときだけ真', () => {
-    expect(buildPayload({ ...form, driveExport: 'on' }).driveExport).toBe(true);
+  it('Google ドライブへの書き出しは、選んだときだけ真。書き出すならフォルダが要る', () => {
+    const target = { id: 'f9', name: '受け箱' };
+    expect(buildPayload({ ...form, driveExport: 'on', driveTarget: target }).driveExport).toBe(true);
+    expect(() => buildPayload({ ...form, driveExport: 'on', driveTarget: null })).toThrow('フォルダを選んでください');
     expect(buildPayload({ ...form, driveExport: 'off' }).driveExport).toBe(false);
   });
 

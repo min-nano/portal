@@ -12,7 +12,7 @@ Cloud Run ジョブが行う（app/mail_archive/。設計は docs/tools/imap-gma
   POST   /dry-run     ドライラン（コピーする予定の確認。何も書き込まない）を依頼し、そのジョブを起動する
 
 設定には、直近のメールを本人の Google ドライブへ 1 日 1 回書き出すかどうか（driveExport）と、
-その書き出し先のフォルダ（driveExportFolder。選ばなければ既定のフォルダ）も含む。
+その書き出し先のフォルダ（driveExportFolder。書き出すときは選ぶ。既定のフォルダは作らない）も含む。
 書き出しは別のジョブが行う（app/mail_archive/drive_export_job.py）。
 
 設定はいつもサインインした本人の分だけを読み書きする（URL や本文で人を選ばない）。
@@ -79,7 +79,6 @@ def _view(settings: dict) -> dict:
         "driveExport": bool(settings.get("drive_export_enabled")),
         "driveExportResult": _jsonable(settings.get("drive_export")),
         "driveExportFolderId": settings.get("drive_export_folder_id") or "",
-        "driveExportFolderDefault": bool(settings.get("drive_export_folder_default", True)),
         "driveExportTarget": settings.get("drive_export_target"),
         "deleteJobAvailable": bool(jobs.delete_job_name()),
         "dryRunJobAvailable": bool(jobs.dry_run_job_name()),
@@ -216,7 +215,7 @@ def _choice(body: dict, name: str, choices: tuple, default, message: str):
 
 
 def _drive_target(body: dict, current: dict, email: str, enabled: bool):
-    """書き出し先のフォルダ。送られなければ今のまま、null なら既定のフォルダ、{id} なら本人の代理で確かめる。
+    """書き出し先のフォルダ。送られなければ今のまま、null なら選ばない（書き出せない）、{id} なら本人の代理で確かめる。
 
     今と同じフォルダなら確かめ直さない（フォルダが消されても、ほかの設定を保存できるように。
     使えなくなったことは、ジョブの結果に出る）。書き出しを「しない」のままなら、確かめずに覚える
@@ -273,6 +272,8 @@ def save_settings(body: dict = Body(default={}), user: User = Depends(require_in
         raise ToolError("Google ドライブへの書き出しは、する・しないで選んでください。")
 
     drive_target = _drive_target(body, current, user.email, drive_export)
+    if drive_export and not drive_target:
+        raise ToolError("Google ドライブへ書き出すときは、書き出し先のフォルダを選んでください。")
 
     if password:
         available = _list_folders(host, username, password)
@@ -315,7 +316,7 @@ def delete_settings(user: User = Depends(require_internal_user)):
     Google ドライブに書き出したファイルが残っていそうなら、フォルダのフィールドだけを残して removed にする
     （書き出しのジョブが 7 日で消し終えてから、ドキュメントも消す）。消すとジョブがこの人を知らなくなるため。
     書き出しのジョブがある環境で書き出しを使っていた（「する」にした・書き出したことがある）人も、まだフォルダが
-    無くても残す（書き出しの途中で消されると、ジョブが作ったフォルダを書き留められなくなるため。片付けるものが
+    無くても残す（初めての書き出しの途中で消されると、ジョブが書いたフォルダを書き留められなくなるため。片付けるものが
     無ければ、ジョブが後で消す）。パスワードは設定を消してから消す（設定を消せなかったときに、パスワードの無い
     設定が残らないように）。
     """

@@ -38,6 +38,10 @@ export function initialTrash(available, saved) {
 
 /** PUT /settings の本文。パスワードは入れたときだけ送る。 */
 export function buildPayload(form) {
+  // 既定の書き出し先は無いので、書き出すときはフォルダを選んでもらう（サーバーも同じく断る）。
+  if (form.driveExport === 'on' && !form.driveTarget) {
+    throw new Error('Google ドライブへ書き出すときは、書き出し先のフォルダを選んでください。');
+  }
   const payload = {
     host: form.host.trim(),
     username: form.username.trim(),
@@ -185,11 +189,9 @@ export function describeIssue(issue) {
   return head ? `${head}: ${issue.reason}` : issue.reason;
 }
 
-/** 書き出し先のフォルダの欄の表示（選んだフォルダの名前か、既定のフォルダ）。 */
+/** 書き出し先のフォルダの欄の表示（選んだフォルダの名前か、まだ選んでいないこと）。 */
 export function describeDriveTarget(target) {
-  return target
-    ? `「${target.name || target.id}」`
-    : '既定（マイドライブの「直近のメール（ポータルの書き出し）」）';
+  return target ? `「${target.name || target.id}」` : '選んでいません';
 }
 
 /** 書き出し先のフォルダを Google ドライブで開く URL（まだ無ければ空）。 */

@@ -358,26 +358,6 @@ def test_a_rate_limit_that_lasts_is_not_taken_for_a_missing_folder():
     assert caught.value.status == 502
 
 
-def test_a_remembered_folder_is_used_when_it_is_still_there():
-    session = FakeSession({"id": "f1", "trashed": False})
-    assert drive_export.ensure_folder(session, "f1", OWNER) == "f1"
-    assert len(session.calls) == 1
-
-
-def test_a_trashed_or_missing_folder_is_found_by_its_mark_or_created():
-    session = FakeSession({"id": "f1", "trashed": True}, {"files": [{"id": "f2"}]})
-    assert drive_export.ensure_folder(session, "f1", OWNER) == "f2"
-    query = session.calls[1][2]["params"]["q"]
-    assert f"key='{drive_export.OWNER_PROPERTY}' and value='{OWNER}'" in query and "name" not in query
-    session = FakeSession(Resp(404), {"files": []}, {"id": "f3"})
-    assert drive_export.ensure_folder(session, "f1", OWNER) == "f3"
-    method, url, kwargs = session.calls[2]
-    assert method == "POST" and kwargs["json"]["parents"] == ["root"]
-    assert kwargs["json"]["properties"] == {drive_export.OWNER_PROPERTY: OWNER}
-    session = FakeSession({"files": []}, {"id": "f4"})
-    assert drive_export.ensure_folder(session, None, OWNER) == "f4"
-
-
 def test_list_files_follows_pages():
     session = FakeSession(
         {"files": [{"id": "a"}], "nextPageToken": "t"},
@@ -403,13 +383,6 @@ def test_upload_sends_metadata_and_content_in_one_request():
     assert '"name": "見積書.pdf"'.encode() in body and b'"parents": ["f1"]' in body
     assert b"Content-Type: application/pdf\r\n\r\n%PDF\r\n" in body
     assert f'"properties": {{"{drive_export.OWNER_PROPERTY}": "{OWNER}"}}'.encode() in body
-
-
-def test_delete_ignores_files_that_are_already_gone():
-    session = FakeSession(Resp(204), Resp(404))
-    drive_export.delete(session, "a")
-    drive_export.delete(session, "b")
-    assert [c[0] for c in session.calls] == ["DELETE", "DELETE"]
 
 
 def test_trash_moves_to_the_trash_and_ignores_files_that_are_gone():
@@ -490,6 +463,7 @@ SETTINGS = {
     "username": "me@icloud.com",
     "password_set": True,
     "drive_export_enabled": True,
+    "drive_export_target": {"id": "f1", "name": "選んだフォルダ", "driveId": None},
     "folders": [
         {"name": "Sent Messages", "label": "Sent Messages", "kind": "sent"},
         {"name": "Archive", "label": "Archive", "kind": "archive"},
@@ -509,14 +483,12 @@ def world(monkeypatch):
         binned = set()
         uploads = []
         deleted = []
-        trashed = []
         folders = []
         checked = []
         users = {}
         updates = []
         password_error = None
         upload_error = None
-        folder_error = None
         target_error = None
 
     w = World()
@@ -530,20 +502,11 @@ def world(monkeypatch):
     monkeypatch.setattr(imap, "connect", lambda host, user, pw: w.mailbox)
     monkeypatch.setattr(drive_export, "session", lambda email: "session")
 
-    def ensure_folder(session, folder_id, owner):
-        if w.folder_error:
-            raise drive_export.DriveExportError(w.folder_error)
-        w.folders.append(folder_id)
-        return folder_id or "new-folder"
-
-    monkeypatch.setattr(drive_export, "ensure_folder", ensure_folder)
-
     def check_folder(session, folder_id):
         if w.target_error:
             raise drive_export.DriveExportError(w.target_error, 400)
         w.checked.append(folder_id)
-        found = {"id": folder_id, "name": "選んだフォルダ"}
-        return {**found, "driveId": "shared-1"} if folder_id.startswith("team") else found
+        return {"id": folder_id, "name": "選んだフォルダ", "driveId": "shared-1" if folder_id.startswith("team") else None}
 
     monkeypatch.setattr(drive_export, "check_folder", check_folder)
     def list_files(session, folder_id, drive_id=None):
@@ -567,8 +530,7 @@ def world(monkeypatch):
         return f"id-{len(w.uploads)}"
 
     monkeypatch.setattr(drive_export, "upload", upload)
-    monkeypatch.setattr(drive_export, "delete", lambda session, file_id: w.deleted.append(file_id))
-    monkeypatch.setattr(drive_export, "trash", lambda session, file_id: w.trashed.append(file_id))
+    monkeypatch.setattr(drive_export, "trash", lambda session, file_id: w.deleted.append(file_id))  # ゴミ箱へ
     monkeypatch.setattr(store, "list_users", lambda: list(w.users.items()))
     monkeypatch.setattr(store, "get", lambda email: dict(w.users.get(email, {})))
 
@@ -605,6 +567,7 @@ def test_export_folders_are_the_inbox_and_the_sent_folders():
         ({**SETTINGS, "drive_export_enabled": False, "drive_export_folder_id": "f"}, False, True),
         ({"removed": True, "drive_export_folder_id": "f"}, False, True),  # 設定を消した人も片付ける
         ({"drive_export_enabled": True, "password_set": True}, False, False),
+        ({**SETTINGS, "drive_export_target": None}, False, False),  # フォルダを選んでいなければ書き出さない
     ],
 )
 def test_who_is_processed(settings, enabled, cleanup):
@@ -624,7 +587,7 @@ def test_new_mail_is_written_with_its_attachments_last_json(world):
     names = [name for _, name, _, _ in world.uploads]
     one = drive_export.mail_id("INBOX", mail(1, key(1)), 7)
     assert names[:2] == [f"20261211-0930_{one}_01_図面.pdf", f"20261211-0930_{one}.json"]  # 添付が先、JSON が後
-    assert len(names) == 4 and all(folder == "new-folder" for folder, *_ in world.uploads)
+    assert len(names) == 4 and all(folder == "f1" for folder, *_ in world.uploads)
     docs = json_uploads(world)
     assert [d["folder"] for d in docs] == ["受信トレイ", "受信トレイ", "Sent Messages"]
     assert docs[0]["unread"] is True and docs[0]["attachments"][0]["file"].endswith("図面.pdf")
@@ -632,7 +595,7 @@ def test_new_mail_is_written_with_its_attachments_last_json(world):
     assert world.mailbox.opened == ["INBOX", "Sent Messages"] and world.mailbox.logged_out
     ((email, update),) = world.updates
     status = update["drive_export"]
-    assert update["drive_export_folder_id"] == "new-folder"
+    assert update["drive_export_folder_id"] == "f1" and world.checked == ["f1"]
     assert (status["written"], status["already"], status["failed"], status["deleted"]) == (3, 0, 0, 0)
     assert status["since"] == "2026-12-10" and status["error"] is None and status["incomplete"] is False
     assert status["finished_at"] == NOW
@@ -655,7 +618,6 @@ def test_written_mail_is_skipped_old_files_are_deleted_and_partial_attachments_r
     world.mailbox = FakeMailbox({"INBOX": [mail(1, key(1)), mail(2, key(2))]})
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_folder_id": "f1"}}
     drive_export_job.run()
-    assert world.folders == ["f1"]
     assert world.deleted == ["old", "a2"]
     assert [name for _, name, _, _ in world.uploads] == [f"20261211-0930_{two}.json"]
     status = world.updates[0][1]["drive_export"]
@@ -724,32 +686,24 @@ def test_a_lost_imap_connection_ends_the_users_run(world, monkeypatch):
     assert world.mailbox.logged_out
 
 
-def test_a_chosen_folder_is_written_to_instead_of_the_default(world):
+def test_the_chosen_folder_is_checked_and_written_to(world):
     world.mailbox = FakeMailbox({"INBOX": [mail(1, key(1))]})
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_target": {"id": "mine", "name": "受け箱"}}}
     drive_export_job.run()
-    assert world.checked == ["mine"] and world.folders == []
+    assert world.checked == ["mine"]
     assert {folder for folder, *_ in world.uploads} == {"mine"}
     update = world.updates[0][1]
-    assert (update["drive_export_folder_id"], update["drive_export_folder_default"]) == ("mine", False)
+    assert (update["drive_export_folder_id"], update["drive_export_folder_drive"]) == ("mine", None)
 
 
 def test_a_chosen_folder_that_is_gone_is_not_replaced(world):
     world.target_error = "書き出し先のフォルダはゴミ箱に入っています。選び直してください。"
     settings = {**SETTINGS, "drive_export_target": {"id": "mine", "name": "受け箱"}}
-    world.users = {EMAIL: {**settings, "drive_export_folder_id": "mine", "drive_export_folder_default": False}}
+    world.users = {EMAIL: {**settings, "drive_export_folder_id": "mine"}}
     drive_export_job.run()
     update = world.updates[0][1]
-    assert "ゴミ箱" in update["drive_export"]["error"] and world.uploads == [] and world.folders == []
-    assert (update["drive_export_folder_id"], update["drive_export_folder_default"]) == ("mine", False)
-
-
-def test_going_back_to_the_default_does_not_reuse_the_chosen_folder(world):
-    world.users = {EMAIL: {**SETTINGS, "drive_export_folder_id": "mine", "drive_export_folder_default": False}}
-    drive_export_job.run()
-    assert world.folders == [None]  # 選んでいたフォルダを既定のフォルダとして使わない
-    update = world.updates[0][1]
-    assert (update["drive_export_folder_id"], update["drive_export_folder_default"]) == ("new-folder", True)
+    assert "ゴミ箱" in update["drive_export"]["error"] and world.uploads == []
+    assert update["drive_export_folder_id"] == "mine"
 
 
 def test_the_failure_list_is_capped(world, monkeypatch):
@@ -772,7 +726,7 @@ def test_a_user_wide_failure_is_kept_as_the_error(world):
 
 
 def test_a_drive_failure_stops_before_imap(world):
-    world.folder_error = "Drive に触れません"
+    world.target_error = "Drive に触れません"
     world.users = {EMAIL: dict(SETTINGS)}
     drive_export_job.run()
     assert "Drive に触れません" in world.updates[0][1]["drive_export"]["error"]
@@ -798,8 +752,8 @@ def test_a_new_folder_is_remembered_even_if_the_run_then_fails(world):
     world.users = {EMAIL: {**SETTINGS, "drive_export_folder_id": "f1", "drive_export_target": target}}
     drive_export_job.run()
     update = world.updates[0][1]
-    assert (update["drive_export_folder_id"], update["drive_export_folder_default"]) == ("mine", False)
-    assert update["drive_export_old_folders"] == [{"id": "f1", "default": True, "drive": None}]
+    assert update["drive_export_folder_id"] == "mine"
+    assert update["drive_export_old_folders"] == [{"id": "f1", "drive": None}]
 
 
 def test_when_the_chosen_folder_cannot_be_used_the_last_folder_still_expires(world):
@@ -862,7 +816,7 @@ def test_results_are_not_written_when_the_settings_were_deleted(world, monkeypat
     drive_export_job.run()  # 落ちずに終わる
 
 
-def test_stopped_users_only_have_old_files_deleted_then_the_folder(world):
+def test_stopped_users_only_have_old_files_deleted_then_the_folder_is_forgotten(world):
     one = drive_export.mail_id("INBOX", mail(1, key(1)), 7)
     old = (NOW - timedelta(days=8)).isoformat()
     recent = (NOW - timedelta(days=1)).isoformat()
@@ -877,34 +831,25 @@ def test_stopped_users_only_have_old_files_deleted_then_the_folder(world):
     update = world.updates[0][1]
     assert update["drive_export_folder_id"] == "f1" and update["drive_export"]["stopped"] is True
     assert update["drive_export"]["deleted"] == 1
-    # 残りも古くなれば、フォルダも消して id を忘れる。
+    # 残りも古くなれば消して、フォルダの id を忘れる（フォルダは利用者が選んだものなので残す）。
     world.files = [mine(id="new", name=f"20261211-0900_{one}_01_a", createdTime=old)]
     world.updates.clear()
     drive_export_job.run()
-    assert world.deleted[-1] == "new" and world.trashed == ["f1"]  # フォルダは完全には消さず、ゴミ箱へ
+    assert world.deleted == ["old", "new"]
     assert world.updates[0][1]["drive_export_folder_id"] is None
 
 
-def test_cleanup_keeps_folders_with_the_users_files_or_that_the_user_chose(world):
+def test_cleanup_leaves_the_users_own_files_alone(world):
     one = drive_export.mail_id("INBOX", mail(1, key(1)), 7)
     old = (NOW - timedelta(days=8)).isoformat()
-    stopped = {**SETTINGS, "drive_export_enabled": False, "drive_export_folder_id": "f1"}
-    # 既定のフォルダでも、利用者のファイルがあれば、ゴミ箱へ移さずに忘れるだけ。
     world.files = [
         mine(id="old", name=f"20261201-0900_{one}.json", createdTime=old),
         {"id": "memo", "name": "メモ.txt", "createdTime": old},
     ]
-    world.users = {EMAIL: dict(stopped)}
+    world.users = {EMAIL: {**SETTINGS, "drive_export_enabled": False, "drive_export_folder_id": "f1"}}
     drive_export_job.run()
-    assert world.deleted == ["old"] and world.trashed == []
+    assert world.deleted == ["old"]
     assert world.updates[-1][1]["drive_export_folder_id"] is None
-    # 利用者が選んだフォルダは、空でもゴミ箱へ移さない。ジョブのファイルはゴミ箱へ移す。
-    world.files = [mine(id="old2", name=f"20261201-0900_{one}.json", createdTime=old)]
-    world.users = {EMAIL: {**stopped, "drive_export_folder_default": False}}
-    drive_export_job.run()
-    assert world.trashed == ["old2"] and world.deleted == ["old"]
-    assert world.updates[-1][1]["drive_export_folder_id"] is None
-
 
 def test_other_users_files_in_a_shared_folder_are_left_alone(world):
     """同じフォルダに書き出す別の人のファイルは、書き出し済みとも、消すものとも見ない。"""
@@ -919,18 +864,17 @@ def test_other_users_files_in_a_shared_folder_are_left_alone(world):
     target = {"id": "team", "name": "共有の受け箱"}
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_target": target}}
     drive_export_job.run()
-    assert world.deleted == [] and world.trashed == []
+    assert world.deleted == []
     assert [name for _, name, _, _ in world.uploads] == [f"20261211-0930_{one}.json"]
     # 書き出しをやめたら、自分のファイルが無いので、すぐにフォルダを忘れる。
-    world.users = {EMAIL: {**SETTINGS, "drive_export_enabled": False, "drive_export_folder_id": "team",
-                           "drive_export_folder_default": False}}
+    world.users = {EMAIL: {**SETTINGS, "drive_export_enabled": False, "drive_export_folder_id": "team"}}
     world.updates.clear()
     drive_export_job.run()
-    assert world.deleted == [] and world.trashed == []
+    assert world.deleted == []
     assert world.updates[0][1]["drive_export_folder_id"] is None
 
 
-def test_in_a_chosen_folder_old_and_partial_files_go_to_the_trash(world):
+def test_old_and_partial_files_go_to_the_trash(world):
     two = drive_export.mail_id("INBOX", mail(2, key(2)), 7)
     old = (NOW - timedelta(days=8)).isoformat()
     recent = (NOW - timedelta(days=1)).isoformat()
@@ -941,7 +885,7 @@ def test_in_a_chosen_folder_old_and_partial_files_go_to_the_trash(world):
     world.mailbox = FakeMailbox({"INBOX": [mail(2, key(2))]})
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_target": {"id": "mine", "name": "受け箱"}}}
     drive_export_job.run()
-    assert world.trashed == ["old", "a2"] and world.deleted == []
+    assert world.deleted == ["old", "a2"]  # 消すのはゴミ箱へ（fixture の trash）
     assert [name for _, name, _, _ in world.uploads] == [f"20261211-0930_{two}.json"]
 
 
@@ -965,29 +909,29 @@ def test_files_in_the_previous_folder_are_still_deleted_after_a_change(world):
         ],
         "team": [],
     }
-    # 既定のフォルダ f1 から、共有ドライブのフォルダ team に変えた。
+    # マイドライブのフォルダ f1 から、共有ドライブのフォルダ team に変えた。
     target = {"id": "team", "name": "共有の受け箱"}
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_folder_id": "f1", "drive_export_target": target}}
     drive_export_job.run()
     assert world.deleted == ["f1-old"] and ("team", "shared-1") in world.listed
     update = world.updates[-1][1]
     assert (update["drive_export_folder_id"], update["drive_export_folder_drive"]) == ("team", "shared-1")
-    assert update["drive_export_old_folders"] == [{"id": "f1", "default": True, "drive": None}]
-    # 残りも古くなれば消し、空になった既定のフォルダはゴミ箱へ移して忘れる。
+    assert update["drive_export_old_folders"] == [{"id": "f1", "drive": None}]
+    # 残りも古くなれば消して、前のフォルダを忘れる（フォルダそのものは残す）。
     world.files_in["f1"] = [mine(id="f1-new", name=f"20261211-0900_{one}.json", createdTime=old)]
     world.users[EMAIL] = {**world.users[EMAIL], **update}
     drive_export_job.run()
-    assert world.deleted == ["f1-old", "f1-new"] and world.trashed == ["f1"]
+    assert world.deleted == ["f1-old", "f1-new"]
     assert world.updates[-1][1]["drive_export_old_folders"] == []
 
 
 def test_a_previous_folder_that_cannot_be_read_is_kept_and_noted(world):
     world.list_errors = {"gone": "一覧を読めません"}
-    old_folders = [{"id": "gone", "default": False, "drive": None}, "broken", {"id": ""}]
+    old_folders = [{"id": "gone", "drive": None}, "broken", {"id": ""}]
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_old_folders": old_folders}}
     drive_export_job.run()
     update = world.updates[0][1]
-    assert update["drive_export_old_folders"] == [{"id": "gone", "default": False, "drive": None}]
+    assert update["drive_export_old_folders"] == [{"id": "gone", "drive": None}]
     assert update["drive_export"]["error"] is None
     assert "前の書き出し先" in update["drive_export"]["failures"][0]["reason"]
 
@@ -995,11 +939,11 @@ def test_a_previous_folder_that_cannot_be_read_is_kept_and_noted(world):
 def test_a_previous_folder_that_is_gone_or_in_the_trash_is_forgotten(world):
     world.unreadable = {"lost"}
     world.binned = {"binned"}
-    old_folders = [{"id": "lost", "default": False, "drive": None}, {"id": "binned", "default": True, "drive": None}]
+    old_folders = [{"id": "lost", "drive": None}, {"id": "binned", "drive": None}]
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_old_folders": old_folders}}
     drive_export_job.run()
     update = world.updates[0][1]
-    assert update["drive_export_old_folders"] == [] and "binned" not in world.trashed
+    assert update["drive_export_old_folders"] == [] and world.deleted == []
     assert update["drive_export"]["failures"][0]["reason"] == drive_export_job.LOST_FOLDER
 
 
@@ -1015,7 +959,7 @@ def test_a_stopped_users_lost_folder_is_reported_and_forgotten(world):
 
 
 def test_choosing_a_previous_folder_again_makes_it_current(world):
-    old_folders = [{"id": "mine", "default": False, "drive": None}]
+    old_folders = [{"id": "mine", "drive": None}]
     target = {"id": "mine", "name": "受け箱"}
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_old_folders": old_folders, "drive_export_target": target}}
     drive_export_job.run()
@@ -1028,7 +972,7 @@ def test_stopped_users_with_only_previous_folders_are_cleaned_up(world):
     recent = (NOW - timedelta(days=1)).isoformat()
     world.files_in = {"old": [mine(id="x", name=f"20261211-0900_{one}.json", createdTime=recent)]}
     stopped = {**SETTINGS, "drive_export_enabled": False}
-    old_folders = [{"id": "old", "default": False, "drive": None}]
+    old_folders = [{"id": "old", "drive": None}]
     assert drive_export_job.needs_cleanup({**stopped, "drive_export_old_folders": old_folders})
     assert not drive_export_job.needs_cleanup({**stopped, "drive_export_old_folders": []})
     world.users = {EMAIL: {**stopped, "drive_export_old_folders": old_folders}}
@@ -1042,7 +986,7 @@ def test_a_removed_users_document_goes_once_the_cleanup_is_done(world, monkeypat
     monkeypatch.setattr(store, "delete_if_removed", lambda email, before: removed.append((email, before)))
     world.users = {EMAIL: {"removed": True, "drive_export_folder_id": "f1"}}
     drive_export_job.run()
-    assert world.trashed == ["f1"] and world.updates[0][1]["drive_export_folder_id"] is None
+    assert world.listed == [("f1", None)] and world.updates[0][1]["drive_export_folder_id"] is None
     assert removed == [(EMAIL, NOW - drive_export_job.REMOVED_GRACE)]
 
 
@@ -1080,13 +1024,13 @@ def test_an_old_file_that_cannot_be_deleted_does_not_stop_the_export(world, monk
     ]
     tried = []
 
-    def delete(session, file_id):
+    def trash(session, file_id):
         tried.append(file_id)
         if file_id.startswith("stuck"):
             raise drive_export.DriveExportError("消せません")
         world.deleted.append(file_id)
 
-    monkeypatch.setattr(drive_export, "delete", delete)
+    monkeypatch.setattr(drive_export, "trash", trash)
     world.mailbox = FakeMailbox({"INBOX": [mail(2, key(2))]})
     world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_folder_id": "f1"}}
     drive_export_job.run()

@@ -6,7 +6,7 @@
 //   - ドライラン: コピーする予定を、何も書き込まずに数えるジョブを起動する
 //   - IMAP から削除する: 前回のコピーの分の削除を承認し、削除のジョブを起動する
 //   - Google ドライブへの書き出し: 設定で選ぶだけ（1 日 1 回、別のジョブが書き出す）。結果は前回の結果の欄に出す。
-//     書き出し先のフォルダは Drive をたどるファイル選択（../drive-picker.js）で選べる（選ばなければ既定のフォルダ）
+//     書き出し先のフォルダは Drive をたどるファイル選択（../drive-picker.js）で選べる（既定のフォルダは無く、書き出すときは選ぶ）
 //
 // 実際のコピーと削除はサーバーのジョブが行う。入力の組み立てと結果の言い換えは
 // settings-logic.js。
@@ -43,7 +43,7 @@ const KIND_OPTIONS = [
 let view = null; // 最後に受け取った設定（サーバーの _view）
 let available = []; // IMAP のフォルダ（接続を確かめたものか、保存済みのもの）
 let countCutoff = null; // 接続の確認でフォルダの件数を数えた境目（数えていなければ null）
-let driveTarget = null; // 書き出し先に選んだフォルダ {id, name}（既定のフォルダなら null）。保存で送る
+let driveTarget = null; // 書き出し先に選んだフォルダ {id, name}（選んでいなければ null）。保存で送る
 
 // ドライランを待っている間は、結果を取りに行く（ジョブが書いた結果を、再読み込みせずに出す）。
 // 入力中の欄を消さないよう、取ってきた設定のうちドライランの分だけを入れ替える。
@@ -156,10 +156,9 @@ function render(next) {
     view.driveExport,
     view.driveExportJobAvailable
   );
-  // フォルダを選んだら、ジョブがまだそこへ書いていなくても、選んだフォルダを開く。選んでいなければ、
-  // ジョブが前回使ったのが既定のフォルダのときだけ開く（既定に戻した直後は、前に選んだフォルダが残っている）。
-  const lastDefault = view.driveExportFolderDefault !== false ? view.driveExportFolderId : '';
-  const folderUrl = driveFolderUrl(view.driveExportTarget ? view.driveExportTarget.id : lastDefault);
+  // フォルダを選んだら、ジョブがまだそこへ書いていなくても、選んだフォルダを開く。選択を外したあとは、
+  // ジョブが前回書いたフォルダを開く（そこのファイルは 7 日たつまで残る）。
+  const folderUrl = driveFolderUrl(view.driveExportTarget ? view.driveExportTarget.id : view.driveExportFolderId);
   $('driveExportLink').href = folderUrl || '#';
   $('driveExportFolder').hidden = !folderUrl;
   // 書き出しを「する」に戻した直後は、やめていた間の片付けの一覧を出さない（describeDriveExport と同じ）。
@@ -284,7 +283,7 @@ async function approve() {
 
 function renderDriveTarget() {
   $('driveExportTargetName').textContent = describeDriveTarget(driveTarget);
-  $('driveExportDefaultBtn').hidden = !driveTarget;
+  $('driveExportClearBtn').hidden = !driveTarget;
 }
 
 async function pickDriveTarget() {
@@ -295,10 +294,10 @@ async function pickDriveTarget() {
   showMessage('保存すると、このフォルダに書き出すようになります。');
 }
 
-function resetDriveTarget() {
+function clearDriveTarget() {
   driveTarget = null;
   renderDriveTarget();
-  showMessage('保存すると、既定のフォルダに書き出すようになります。');
+  showMessage('保存すると、書き出し先のフォルダの選択を外します。書き出すときは、フォルダを選んでください。');
 }
 
 async function dryRun() {
@@ -314,7 +313,7 @@ async function prepare() {
   $('approveBtn').addEventListener('click', () => busy($('approveBtn'), approve));
   $('dryRunBtn').addEventListener('click', () => busy($('dryRunBtn'), dryRun));
   $('driveExportPickBtn').addEventListener('click', () => busy($('driveExportPickBtn'), pickDriveTarget));
-  $('driveExportDefaultBtn').addEventListener('click', resetDriveTarget);
+  $('driveExportClearBtn').addEventListener('click', clearDriveTarget);
   connectHelpTips();
   render(await apiGet(`${TOOL_API}/settings`));
 }
