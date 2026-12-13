@@ -19,7 +19,7 @@ import time
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
-from . import common, copy_job, gmail, imap, matching, passwords, store
+from . import common, copy_job, gmail, imap, passwords, store
 
 _PASSES = 3
 
@@ -82,7 +82,7 @@ def _dry_run(email, settings, cutoff, deadline, status):
             if common.find(by_key, message, include_trashed=False) is not None:
                 status["deletable"] += 1
             continue
-        if any(matching.sizes_match(message.size, size) for size in planned[message.key]):
+        if message.size in planned[message.key]:
             status["already"] += 1
             continue
         planned[message.key].append(message.size)

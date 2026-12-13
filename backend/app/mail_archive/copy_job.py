@@ -20,7 +20,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from ..errors import PortalError
-from . import common, gmail, imap, jobs, matching, passwords, store
+from . import common, gmail, imap, jobs, passwords, store
 
 DEFAULT_AGE_DAYS = 30
 DEFAULT_INTERVAL_WEEKS = 4
@@ -33,19 +33,34 @@ def _now() -> datetime:
 _PROGRESS_EVERY = 100  # 何通ごとに進み具合をログに出すか
 
 
-def is_due(settings: dict, now: datetime) -> bool:
+def not_due_reason(settings: dict, now: datetime) -> str | None:
+    """今回コピーしない理由（ログに出す）。コピーするときは None。"""
     if not settings.get("password_set") or not settings.get("folders"):
-        return False
+        return "パスワードかフォルダが未設定なので飛ばします"
     copy = settings.get("copy") or {}
     if copy.get("incomplete") or copy.get("error"):
         # 途中で終わった・失敗した人は、間隔を待たずに次の回でやり直す。
-        return True
+        return None
     finished = copy.get("finished_at")
     if not finished:
-        return True
+        return None
     weeks = settings.get("interval_weeks") or DEFAULT_INTERVAL_WEEKS
     # Scheduler の起動時刻は少しずれるので、1 日の余裕をみる。
-    return now - finished >= timedelta(weeks=weeks) - timedelta(days=1)
+    next_run = finished + timedelta(weeks=weeks) - timedelta(days=1)
+    if now >= next_run:
+        return None
+    return (
+        f"前回のコピー（{_day(finished)}）から {weeks} 週たっていないので飛ばします"
+        f"（{_day(next_run)} 以降の回で処理します）"
+    )
+
+
+def _day(moment: datetime) -> str:
+    return moment.astimezone(common.TOKYO).strftime("%Y-%m-%d")
+
+
+def is_due(settings: dict, now: datetime) -> bool:
+    return not_due_reason(settings, now) is None
 
 
 def labels_for(candidate: common.Candidate) -> list[str]:
@@ -134,8 +149,8 @@ def _insert(mailbox, session, pending, validity, deadline, status):
             progress(done)
         message = candidate.message
         # IMAP に同じメールが 2 通あれば（同じフォルダの重複など）、1 通だけ取り込む。
-        # 照合キーが同じでも大きさが違えば別のメールとして取り込む（common.find と同じ規則）。
-        if any(matching.sizes_match(message.size, size) for size in inserted[message.key]):
+        # 照合キーが同じでも大きさが違えば別のメールとして取り込む（IMAP どうしなので、大きさは同じはず）。
+        if message.size in inserted[message.key]:
             status["already"] += 1
             continue
         name = candidate.folder["name"]
@@ -170,7 +185,9 @@ def run() -> int:
     deadline = time.monotonic() + common.time_budget_seconds()
     auto_delete = False
     for email, listed in store.list_users():
-        if not is_due(listed, _now()):
+        reason = not_due_reason(listed, _now())
+        if reason:
+            print(f"{email}: {reason}")
             continue
         if time.monotonic() > deadline:
             print(f"{email}: 1 回の実行の時間を使い切ったので、次の回に回します")
@@ -184,7 +201,9 @@ def run() -> int:
             # 一覧を読んだ後に設定が変わった・消された場合に備え、印を取ってから読み直す。
             settings = store.get(email)
             now = _now()
-            if not is_due(settings, now):
+            reason = not_due_reason(settings, now)
+            if reason:
+                print(f"{email}: {reason}")
                 continue
             # 画面に「コピーしています」と出し、終わるまで削除を承認させない（前回の件数は残す）。
             # ジョブが落ちて finished_at が None のまま残っても、is_due は次の回に拾う。
