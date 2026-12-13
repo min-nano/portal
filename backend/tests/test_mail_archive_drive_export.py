@@ -289,6 +289,65 @@ def test_an_html_body_split_around_an_attachment_is_joined():
     assert exported.document["body"] == "前の文\n後ろの文"
 
 
+def part(content, subtype, **kwargs):
+    piece = EmailMessage()
+    if isinstance(content, bytes):
+        piece.set_content(content, maintype="application", subtype=subtype, **kwargs)
+    else:
+        piece.set_content(content, subtype=subtype, **kwargs)
+    return piece
+
+
+def multipart(kind, *children):
+    container = EmailMessage()
+    container.set_type(f"multipart/{kind}")
+    for child in children:
+        container.attach(child)
+    return container
+
+
+def test_an_apple_rich_mail_inside_another_container_keeps_its_attachments():
+    rich = multipart("alternative", part("前\n後", "plain"), multipart(
+        "mixed", part("<p>前</p>", "html"), part(b"%PDF", "pdf", filename="図面.pdf", disposition="inline"),
+        part("<p>後</p>", "html"),
+    ))
+    message = multipart("mixed", rich, part(b"%PDF", "pdf", filename="見積.pdf"))
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["name"] for e in exported.document["attachments"]] == ["図面.pdf", "見積.pdf"]
+    assert exported.document["body"] == "前\n後"
+
+
+def test_attachments_in_every_version_of_an_alternative_are_written_once():
+    pdf = part(b"%PDF", "pdf", filename="a.pdf")
+    message = multipart(
+        "alternative",
+        multipart("mixed", part("前", "plain"), pdf, part("後", "plain")),
+        multipart("mixed", part("<p>前</p>", "html"), part(b"%PDF", "pdf", filename="a.pdf"), part("<p>後</p>", "html")),
+    )
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf"]
+    assert exported.document["body"] == "前"
+
+
+def test_text_pieces_of_either_kind_are_kept_in_order():
+    """HTML の本文の後ろに、メーリングリストが text/plain の文を足したもの。どちらも本文に、表示の順で入れる。"""
+    message = multipart(
+        "mixed", part("<p>本文</p>", "html"), part(b"%PDF", "pdf", filename="a.pdf"), part("配信停止はこちら", "plain")
+    )
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["body"] == "本文\n配信停止はこちら"
+    assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf"]
+
+
+def test_images_of_a_related_part_are_not_written_unless_attached():
+    image = EmailMessage()
+    image.set_content(b"PNG", maintype="image", subtype="png", filename="banner.png", disposition="inline")
+    attached = part(b"%PDF", "pdf", filename="a.pdf", disposition="attachment")
+    message = multipart("alternative", part("本文", "plain"), multipart("related", part("<p>本文</p>", "html"), image, attached))
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf"]
+
+
 def test_a_percent_encoded_cid_still_marks_the_logo_as_embedded():
     message = EmailMessage()
     message.set_content("<p>本文</p><img src=\"cid:logo%40x.example\">", subtype="html")

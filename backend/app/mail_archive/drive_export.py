@@ -183,16 +183,9 @@ def _content(part) -> str:
     return content if isinstance(content, str) else ""
 
 
-def body_text(message, more: list | None = None) -> tuple[str, bool]:
-    """本文のテキスト（text/plain を優先し、無ければ HTML を文字にしたもの）と、切ったかどうか。
-
-    more は、本文の続きのパート（本文と同じ種類のテキスト。_is_text_piece）。後ろにつなぐ。
-    """
-    part = message.get_body(preferencelist=("plain", "html"))
-    if part is None:
-        return "", False
-    pieces = [_as_text(piece) for piece in [part, *(more or [])]]
-    text = "\n".join(piece.rstrip("\r\n") for piece in pieces)
+def body_text(pieces: list) -> tuple[str, bool]:
+    """本文のパート（_split_parts）をつないだテキスト（HTML は文字にする）と、切ったかどうか。"""
+    text = "\n".join(_as_text(piece).rstrip("\r\n") for piece in pieces)
     text = text.replace("\r\n", "\n").strip()
     if len(text) > MAX_BODY_CHARS:
         return text[:MAX_BODY_CHARS], True
@@ -231,11 +224,7 @@ def _is_embedded(part, cids: set[str]) -> bool:
 
 
 def _is_text_piece(part) -> bool:
-    """本文のかけらか（名前の無い、添付でない text/plain・text/html）。
-
-    Apple Mail は、本文の途中に添付を置くと、前後の文を別のパートに分ける。本文と同じ種類のものは本文の続きとして
-    つなぎ、違う種類のもの（text/plain の本文に対する HTML の版など）は捨てる。どちらも添付としては書き出さない。
-    """
+    """本文のかけらか（名前の無い、添付でない text/plain・text/html）。添付としては書き出さない。"""
     return (
         part.get_content_type() in ("text/plain", "text/html")
         and part.get_content_disposition() != "attachment"
@@ -243,18 +232,51 @@ def _is_text_piece(part) -> bool:
     )
 
 
-def _attachment_parts(part):
-    """添付の候補のパート。
+def _contains(part, target) -> bool:
+    return any(sub is target for sub in part.walk())
 
-    multipart/alternative の下では iter_attachments が何も返さないので、その中の multipart（Apple Mail の
-    alternative[text/plain, mixed[text/html, 添付, text/html]] の mixed など）から探す。
+
+def _leaves(part, body, other_version: bool = False):
+    """メールの末端のパートを、表示の順に (パート, 本文の別の版の中か) で返す。
+
+    * multipart/alternative は同じ内容の版違いなので、いちばん後ろ（いちばん豊かな版）だけをたどる。本文
+      （text/plain を優先）がほかの版にあれば、たどった版の中の本文のかけらは別の版として捨てる。Apple Mail の
+      alternative[text/plain, mixed[text/html, 添付, text/html]] では、添付はこの mixed の中にしか無い
+    * multipart/related の 2 つ目からは、HTML に埋め込む画像などなので、添付（attachment）のものだけを返す
+    * 転送されたメール（message/rfc822）は、中をたどらず 1 つの添付として返す
     """
-    if part.get_content_type() != "multipart/alternative":
-        yield from part.iter_attachments()
+    if part.get_content_type() == "message/rfc822" or not part.is_multipart():
+        yield part, other_version
         return
-    for child in part.iter_parts():
-        if child.is_multipart():
-            yield from _attachment_parts(child)
+    children = list(part.iter_parts())
+    if part.get_content_type() == "multipart/alternative":
+        richest = children[-1]
+        yield from _leaves(richest, body, other_version or (body is not None and not _contains(richest, body)))
+        return
+    for index, child in enumerate(children):
+        if part.get_content_type() == "multipart/related" and index and child.get_content_disposition() != "attachment":
+            continue
+        yield from _leaves(child, body, other_version)
+
+
+def _split_parts(parsed) -> tuple[list, list]:
+    """本文のパート（表示の順）と、添付として書き出すパート。
+
+    本文は get_body（text/plain を優先）のパートと、同じ版の中の名前の無いテキストのパート（Apple Mail は本文の途中に
+    添付を置くと前後の文を別のパートに分け、メーリングリストは末尾に文を足す）。HTML の本文が cid: で参照している画像は
+    書き出さない。
+    """
+    body = parsed.get_body(preferencelist=("plain", "html"))
+    cids = _referenced_cids(parsed)
+    pieces, parts = [], []
+    for part, other_version in _leaves(parsed, body):
+        if part is body or (_is_text_piece(part) and not other_version):
+            pieces.append(part)
+        elif not _is_text_piece(part) and not _is_embedded(part, cids):
+            parts.append(part)
+    if body is not None and not any(piece is body for piece in pieces):
+        pieces.insert(0, body)  # 本文が、たどらなかった版にある（alternative の前のほうの text/plain）
+    return pieces, parts
 
 
 def _header(message, name: str) -> str:
@@ -278,13 +300,8 @@ def _attachment_bytes(part) -> bytes | None:
 def build(raw: bytes, folder_label: str, message: imap.Message, prefix: str, exported_at: datetime) -> Exported:
     """IMAP のメール（RFC 822）から、書き出す JSON の中身と添付ファイルを作る。"""
     parsed = message_from_bytes(raw, policy=policy.default)
-    cids = _referenced_cids(parsed)
-    parts = [part for part in _attachment_parts(parsed) if not _is_embedded(part, cids)]
-    body_part = parsed.get_body(preferencelist=("plain", "html"))
-    body_type = body_part.get_content_type() if body_part is not None else None
-    more = [part for part in parts if _is_text_piece(part) and part.get_content_type() == body_type]
-    parts = [part for part in parts if not _is_text_piece(part)]
-    body, truncated = body_text(parsed, more)
+    pieces, parts = _split_parts(parsed)
+    body, truncated = body_text(pieces)
     flags = {f.lower() for f in message.flags}
     seconds = matching.epoch(message.key) if message.key else None
     document = {

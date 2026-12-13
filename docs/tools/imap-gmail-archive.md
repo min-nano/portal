@@ -118,9 +118,11 @@ AI のアシスタントなどに直近のメールを読ませるため、**直
   日時・差出人・宛先・CC・Reply-To・件名・未読か・フラグ・本文（テキスト。HTML だけのものは文字だけにする。10 万字で切る）・添付の一覧。
   添付は 1 つずつ別のファイル（`..._<id>_<番号>_<名前>`）。1 つ 5 MB・1 通 20 個まで（超えたものは一覧に理由だけ残す）。
   HTML の本文が `cid:` で参照している画像（署名のロゴなど。`cid:` の `%` の符号化は戻して比べる）は書き出さない。Apple Mail は写真や PDF の添付にも `Content-ID` を付けるので、
-  `Content-ID` があるだけでは外さない。添付の前後で分かれた本文（Apple Mail）は、つないで本文にする（名前の無い
-  text/plain・text/html のパートは添付にしない。本文と同じ種類ならつなぎ、違う種類なら同じ文の別の版なので捨てる）。
-  Apple Mail の `multipart/alternative[text/plain, multipart/mixed[text/html, 添付, text/html]]` の形でも、mixed の中の添付を書き出す
+  `Content-ID` があるだけでは外さない。名前の無い text/plain・text/html のパートは添付にせず、表示の順につないで本文にする
+  （添付の前後で分かれた本文（Apple Mail）や、メーリングリストが足した文）。`multipart/alternative` は同じ内容の版違いなので、
+  いちばん後ろの版だけから添付を探し（同じ添付を二重に書かない）、本文（text/plain を優先）がほかの版にあれば、その版の文は捨てる。
+  Apple Mail の `multipart/alternative[text/plain, multipart/mixed[text/html, 添付, text/html]]` の形では、添付はこの mixed の中にある。
+  `multipart/related` の 2 つ目からのパートは HTML に埋め込むものなので、`attachment` のものだけを書き出す
 * `<id>` は、フォルダと `Message-ID`・`Date`（`Message-ID` が無ければ `UIDVALIDITY` と UID）のハッシュ。**同じ名前の JSON がもうあれば書かない**ので、
   3 日分を毎日読んでも重ならない。添付を先に、JSON を最後に書くので、JSON があれば添付もそろっている
   （JSON の無い添付は、途中でやめた跡として消して書き直す）。古いファイルは JSON から先に消す（添付の欠けた JSON が残りにくいように）
