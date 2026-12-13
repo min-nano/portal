@@ -134,10 +134,14 @@ def safe_name(name: str | None, fallback: str) -> str:
 
 
 class _TextOnly(HTMLParser):
-    """HTML の本文から文字だけを取り出す（script・style の中は捨て、段落や改行は改行にする）。"""
+    """HTML の本文から文字だけを取り出す（script・style・title の中は捨て、段落や改行は改行にする）。
+
+    head はまるごとは捨てない。</head> を書かないメールがあり、HTMLParser は要素を自分では閉じないので、
+    head で捨て始めると本文まで捨ててしまう。<body> が来たら、閉じていないものがあっても捨てるのをやめる。
+    """
 
     _BREAKS = {"br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"}
-    _SKIP = {"script", "style", "head"}
+    _SKIP = {"script", "style", "title"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -145,7 +149,9 @@ class _TextOnly(HTMLParser):
         self._skipping = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag in self._SKIP:
+        if tag == "body":
+            self._skipping = 0
+        elif tag in self._SKIP:
             self._skipping += 1
         elif tag in self._BREAKS:
             self.parts.append("\n")
@@ -179,18 +185,57 @@ def _content(part) -> str:
     return content if isinstance(content, str) else ""
 
 
-def body_text(message) -> tuple[str, bool]:
-    """本文のテキスト（text/plain を優先し、無ければ HTML を文字にしたもの）と、切ったかどうか。"""
+def body_text(message, more: list | None = None) -> tuple[str, bool]:
+    """本文のテキスト（text/plain を優先し、無ければ HTML を文字にしたもの）と、切ったかどうか。
+
+    more は、本文の続きの text/plain のパート（_is_body_continuation）。本文が text/plain のときだけ後ろにつなぐ。
+    """
     part = message.get_body(preferencelist=("plain", "html"))
     if part is None:
         return "", False
     text = _content(part)
     if part.get_content_type() == "text/html":
         text = html_to_text(text)
+    elif more:
+        text = "\n".join(piece.rstrip("\r\n") for piece in [text, *(_content(extra) for extra in more)])
     text = text.replace("\r\n", "\n").strip()
     if len(text) > MAX_BODY_CHARS:
         return text[:MAX_BODY_CHARS], True
     return text, False
+
+
+_CID = re.compile(r"cid:([^\s\"'<>)]+)", re.IGNORECASE)
+
+
+def _referenced_cids(message) -> set[str]:
+    """HTML の本文が cid: で参照している Content-ID（<> を外し、小文字にしたもの）。"""
+    cids = set()
+    for part in message.walk():
+        if part.get_content_type() == "text/html":
+            cids.update(cid.lower() for cid in _CID.findall(_content(part)))
+    return cids
+
+
+def _content_id(part) -> str:
+    return str(part["Content-ID"] or "").strip().strip("<>").lower()
+
+
+def _is_embedded(part, cids: set[str]) -> bool:
+    """HTML の本文に埋め込まれた画像（署名のロゴなど）か。
+
+    Content-ID があるだけでは決めない。Apple Mail は、写真や PDF の添付にも Content-ID と inline を付けるため、
+    HTML の本文が cid: で参照しているものだけを埋め込みとみなす。
+    """
+    return part.get_content_disposition() != "attachment" and _content_id(part) in cids
+
+
+def _is_body_continuation(part) -> bool:
+    """本文の続きの text/plain か（Apple Mail は、本文の途中に添付を置くと、前後の文を別のパートに分ける）。"""
+    return (
+        part.get_content_type() == "text/plain"
+        and part.get_content_disposition() != "attachment"
+        and part.get_filename() is None
+    )
 
 
 def _header(message, name: str) -> str:
@@ -214,7 +259,14 @@ def _attachment_bytes(part) -> bytes | None:
 def build(raw: bytes, folder_label: str, message: imap.Message, prefix: str, exported_at: datetime) -> Exported:
     """IMAP のメール（RFC 822）から、書き出す JSON の中身と添付ファイルを作る。"""
     parsed = message_from_bytes(raw, policy=policy.default)
-    body, truncated = body_text(parsed)
+    cids = _referenced_cids(parsed)
+    parts = [part for part in parsed.iter_attachments() if not _is_embedded(part, cids)]
+    body_part = parsed.get_body(preferencelist=("plain", "html"))
+    more = []
+    if body_part is not None and body_part.get_content_type() == "text/plain":
+        more = [part for part in parts if _is_body_continuation(part)]
+        parts = [part for part in parts if not _is_body_continuation(part)]
+    body, truncated = body_text(parsed, more)
     flags = {f.lower() for f in message.flags}
     seconds = matching.epoch(message.key) if message.key else None
     document = {
@@ -235,9 +287,7 @@ def build(raw: bytes, folder_label: str, message: imap.Message, prefix: str, exp
         "exported_at": exported_at.isoformat(),
     }
     exported = Exported(document)
-    for part in parsed.iter_attachments():
-        if part.get_content_disposition() != "attachment" and part["Content-ID"] is not None:
-            continue  # 本文に埋め込まれた画像（署名のロゴなど）は書き出さない
+    for part in parts:  # 本文に埋め込まれた画像（署名のロゴなど）と、本文の続きは、添付として書き出さない
         index = len(document["attachments"]) + 1
         mime_type = part.get_content_type()
         default = "forwarded.eml" if mime_type == "message/rfc822" else f"attachment-{index}"
@@ -276,7 +326,9 @@ def _send(session, method: str, url: str, context: str, allow=(), **kwargs):
         gmail._sleep(2**attempt)
         attempt += 1
         resp = session.request(method, url, **kwargs)
-    if resp.status_code not in (200, 204) and resp.status_code not in allow:
+    # やり直しても上限（403 の rateLimitExceeded など）のままなら、allow に 403 があっても一時的な失敗として止める
+    # （「権限が無い」と取り違えて、フォルダを忘れたり選び直しを求めたりしないため）。
+    if (resp.status_code not in (200, 204) and resp.status_code not in allow) or _should_retry(resp):
         raise DriveExportError(f"Google ドライブの{context}に失敗しました（{google_drive.api_error_detail(resp)}）。")
     return resp
 
@@ -338,10 +390,9 @@ def check_folder(session, folder_id: str) -> dict:
             "選び直してください。",
             400,
         )
-    folder = {"id": meta["id"], "name": meta.get("name", "")}
-    if meta.get("driveId"):
-        folder["driveId"] = meta["driveId"]  # 共有ドライブの中を一覧するのに要る（list_files）
-    return folder
+    # driveId は共有ドライブの中を一覧するのに要る（list_files）。マイドライブでは None を入れる
+    # （設定に保存するとき、前に選んだ共有ドライブの driveId が残らないように、いつもキーを持たせる）。
+    return {"id": meta["id"], "name": meta.get("name", ""), "driveId": meta.get("driveId")}
 
 
 def folder_state(session, folder_id: str) -> str:

@@ -273,7 +273,8 @@ def _delete_old(session, files: list[dict], now: datetime, status: dict, owner: 
     kept = []
     removed = 0
     errors = []
-    for item in files:
+    # JSON から先に消す。途中で消せなくなっても、添付の無い JSON（読むと無いファイルを指す）を残さないため。
+    for item in sorted(files, key=lambda item: not _is_json(item)):
         created = _created(item)
         old = drive_export.is_mine(item, owner) and created is not None and created < limit
         if old and len(errors) < MAX_DELETE_FAILURES:
@@ -296,6 +297,11 @@ def _delete_old(session, files: list[dict], now: datetime, status: dict, owner: 
         status["deleted"] += removed
         print(f"  古いファイルを {removed} 個消しました")
     return kept
+
+
+def _is_json(item: dict) -> bool:
+    parsed = drive_export.parse_name(item.get("name", ""))
+    return parsed is not None and parsed[1]
 
 
 def _created(item: dict) -> datetime | None:

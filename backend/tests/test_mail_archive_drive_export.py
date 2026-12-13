@@ -139,6 +139,12 @@ def test_html_only_mail_becomes_text():
     assert doc["body"] == "一行目& &lt;tag&gt;\n\n二行目\n\n三行目"
 
 
+def test_html_without_a_closing_head_keeps_the_body():
+    # </head> を書かないメールでも、<body> からは読む（<title> の中身は本文に入れない）。
+    source = "<html><head><meta charset=utf-8><title>題</title><body><p>大事な本文</p></body></html>"
+    assert drive_export.html_to_text(source) == "大事な本文"
+
+
 def test_plain_text_is_preferred_over_html():
     message = plain("テキストの本文")
     message.add_alternative("<p>HTML の本文</p>", subtype="html")
@@ -229,10 +235,30 @@ def test_inline_images_are_not_written():
     message.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="a.pdf")
     entries = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW).document["attachments"]
     assert [e["name"] for e in entries] == ["a.pdf"]
-    # 添付の印（Content-Disposition: inline）で Content-ID のある部分も飛ばす。
-    other = plain()
-    other.add_attachment(b"\x89PNG", maintype="image", subtype="png", disposition="inline", cid="<x>")
-    assert drive_export.build(other.as_bytes(), "x", mail(1), "p", NOW).document["attachments"] == []
+    # HTML の本文と同じ段（multipart/mixed）にあっても、cid: で参照される画像は飛ばす（大文字・小文字は見ない）。
+    flat = plain()
+    flat.add_alternative("<p><img src='cid:Logo@x'></p>", subtype="html")
+    flat.make_mixed()
+    flat.add_attachment(b"\x89PNG", maintype="image", subtype="png", disposition="inline", cid="<logo@X>")
+    assert drive_export.build(flat.as_bytes(), "x", mail(1), "p", NOW).document["attachments"] == []
+
+
+def apple_mail_with_photo():
+    """Apple Mail の形: 本文の途中に写真を置くと、inline で Content-ID のある写真の前後で text/plain が分かれる。"""
+    message = plain("写真を送ります。")
+    message.make_mixed()
+    message.add_attachment(
+        b"\xff\xd8JPEG", maintype="image", subtype="jpeg", disposition="inline", filename="IMG_0001.jpeg", cid="<p1>"
+    )
+    message.add_attachment("よろしくお願いします。", subtype="plain", disposition="inline")
+    return message
+
+
+def test_apple_mail_inline_photo_is_written_and_the_body_is_joined():
+    exported = drive_export.build(apple_mail_with_photo().as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["name"] for e in exported.document["attachments"]] == ["IMG_0001.jpeg"]
+    assert [a.name for a in exported.attachments] == ["p_01_IMG_0001.jpeg"]
+    assert exported.document["body"] == "写真を送ります。\nよろしくお願いします。"
 
 
 def test_a_forwarded_part_without_a_payload_is_unreadable():
@@ -295,7 +321,7 @@ def test_a_chosen_folder_is_checked():
         "capabilities": {"canAddChildren": True},
     }
     session = FakeSession(ok)
-    assert drive_export.check_folder(session, "f9") == {"id": "f9", "name": "メールの受け箱"}
+    assert drive_export.check_folder(session, "f9") == {"id": "f9", "name": "メールの受け箱", "driveId": None}
     assert session.calls[0][2]["params"]["supportsAllDrives"] == "true"
     for answer, message in [
         (Resp(404), "見つかりません"),
@@ -319,6 +345,17 @@ def test_folder_state():
     assert drive_export.folder_state(FakeSession({"id": "f1", "trashed": False}), "f1") == "ok"
     assert drive_export.folder_state(FakeSession({"id": "f1", "trashed": True}), "f1") == "trashed"
     assert drive_export.folder_state(FakeSession(Resp(404)), "f1") == "lost"
+
+
+def test_a_rate_limit_that_lasts_is_not_taken_for_a_missing_folder():
+    # 上限の 403 がやり直しても続くときは、「消された・権限が無い」ではなく、一時的な失敗として止める。
+    limit = Resp(403, {"error": {"errors": [{"reason": "rateLimitExceeded"}]}})
+    with pytest.raises(drive_export.DriveExportError) as caught:
+        drive_export.folder_state(FakeSession(*[limit] * drive_export._RETRIES), "f1")
+    assert caught.value.status == 502
+    with pytest.raises(drive_export.DriveExportError) as caught:
+        drive_export.check_folder(FakeSession(*[limit] * drive_export._RETRIES), "f9")
+    assert caught.value.status == 502
 
 
 def test_a_remembered_folder_is_used_when_it_is_still_there():
@@ -623,6 +660,19 @@ def test_written_mail_is_skipped_old_files_are_deleted_and_partial_attachments_r
     assert [name for _, name, _, _ in world.uploads] == [f"20261211-0930_{two}.json"]
     status = world.updates[0][1]["drive_export"]
     assert (status["written"], status["already"], status["deleted"]) == (1, 1, 1)
+
+
+def test_old_json_is_deleted_before_its_attachments(world):
+    # 途中で消せなくなっても、添付の無い JSON が残らないように、JSON から先に消す。
+    old = (NOW - timedelta(days=8)).isoformat().replace("+00:00", "Z")
+    world.files = [
+        mine(id="att", name="20261201-0900_ffffffffffffffff_01_a.pdf", createdTime=old),
+        mine(id="json", name="20261201-0900_ffffffffffffffff.json", createdTime=old),
+    ]
+    world.mailbox = FakeMailbox({"INBOX": []})
+    world.users = {EMAIL: {**SETTINGS, "folders": [], "drive_export_folder_id": "f1"}}
+    drive_export_job.run()
+    assert world.deleted == ["json", "att"]
 
 
 def test_failures_are_noted_and_the_rest_continues(world):
