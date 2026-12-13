@@ -326,7 +326,18 @@ def test_attachments_in_every_version_of_an_alternative_are_written_once():
     )
     exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
     assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf"]
-    assert exported.document["body"] == "前"
+    assert exported.document["body"] == "前\n後"  # 見せる版（text/plain のある版）の中で分かれた本文もつなぐ
+
+
+def test_an_attachment_only_in_the_plain_version_is_still_written():
+    message = multipart(
+        "alternative",
+        multipart("mixed", part("本文", "plain"), part(b"%PDF", "pdf", filename="a.pdf")),
+        part("<p>本文</p>", "html"),
+    )
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf"]
+    assert exported.document["body"] == "本文"
 
 
 def test_text_pieces_of_either_kind_are_kept_in_order():
@@ -339,13 +350,76 @@ def test_text_pieces_of_either_kind_are_kept_in_order():
     assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf"]
 
 
-def test_images_of_a_related_part_are_not_written_unless_attached():
-    image = EmailMessage()
-    image.set_content(b"PNG", maintype="image", subtype="png", filename="banner.png", disposition="inline")
-    attached = part(b"%PDF", "pdf", filename="a.pdf", disposition="attachment")
-    message = multipart("alternative", part("本文", "plain"), multipart("related", part("<p>本文</p>", "html"), image, attached))
+def test_resources_of_a_related_part_are_not_written():
+    """related のルート以外で、名前の無いものと cid: で参照されているものは埋め込み。名前があって参照されていないものは書く。"""
+    banner = EmailMessage()
+    banner.set_content(b"PNG", maintype="image", subtype="png", disposition="inline")
+    logo = EmailMessage()
+    logo.set_content(b"PNG", maintype="image", subtype="png", filename="logo.png", disposition="inline", cid="<l@x>")
+    named = part(b"%PDF", "pdf", filename="a.pdf", disposition="inline")
+    attached = part(b"%PDF2", "pdf", filename="b.pdf")
+    html = part('<p>本文</p><img src="cid:l@x">', "html")
+    message = multipart("alternative", part("本文", "plain"), multipart("related", html, banner, logo, named, attached))
     exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf", "b.pdf"]
+
+
+def test_the_root_of_a_related_part_follows_its_start_parameter():
+    image = EmailMessage()
+    image.set_content(b"PNG", maintype="image", subtype="png", disposition="inline", cid="<i@x>")
+    html = part("<p>本文</p>", "html", cid="<r@x>")
+    message = multipart("related", image, html)
+    message.set_param("start", "<r@x>")
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["attachments"] == []
+    assert exported.document["body"] == "本文"
+    # start が指すものが無ければ、最初のパートをルートにする。
+    message.set_param("start", "<missing@x>")
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["content_type"] for e in exported.document["attachments"]] == ["image/png"]
+
+
+def test_the_plain_version_is_the_body_even_when_it_comes_last():
+    message = multipart("alternative", multipart("related", part("<p>HTML の版</p>", "html")), part("テキストの版", "plain"))
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["body"] == "テキストの版"
+
+
+def test_a_plain_copy_and_an_html_copy_side_by_side_are_not_doubled():
+    message = multipart("mixed", part("こんにちは", "plain"), part("<p>こんにちは</p>", "html"))
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["body"] == "こんにちは"
+
+
+def test_a_named_inline_text_file_is_an_attachment_not_the_body():
+    message = multipart(
+        "mixed", part("<p>前</p>", "html"), part("LOG", "plain", filename="log.txt", disposition="inline"),
+        part("<p>後</p>", "html"),
+    )
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["body"] == "前\n後"
+    assert [e["name"] for e in exported.document["attachments"]] == ["log.txt"]
+
+
+def test_a_mail_that_is_only_a_named_text_file_uses_it_as_the_body():
+    message = part("メモ", "plain", filename="memo.txt", disposition="inline")
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["body"] == "メモ" and exported.document["attachments"] == []
+
+
+def test_a_mail_that_is_only_a_file_writes_the_file():
+    exported = drive_export.build(part(b"%PDF", "pdf", filename="a.pdf").as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["body"] == ""
     assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf"]
+
+
+def test_an_empty_multipart_is_skipped():
+    raw = (
+        b"Content-Type: multipart/mixed; boundary=a\n\n--a\nContent-Type: multipart/alternative; boundary=b\n\n--b--\n"
+        b"--a\nContent-Type: text/plain\n\nhi\n--a--\n"
+    )
+    exported = drive_export.build(raw, "x", mail(1), "p", NOW)
+    assert exported.document["body"] == "hi" and exported.document["attachments"] == []
 
 
 def test_a_percent_encoded_cid_still_marks_the_logo_as_embedded():
