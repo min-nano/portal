@@ -72,8 +72,8 @@ def test_headers_are_read_from_the_imap_fetch_bytes():
 def test_sizes_match_within_the_tolerance():
     assert matching.sizes_match(10_000, 10_121)  # Gmail が足す Received の分
     assert matching.sizes_match(10_000, 10_000)
-    assert matching.sizes_match(10_000, 10_512)
-    assert not matching.sizes_match(10_000, 10_513)
+    assert matching.sizes_match(10_000, 10_160)
+    assert not matching.sizes_match(10_000, 10_161)
     assert not matching.sizes_match(10_000, 9_999)  # Gmail のほうが小さくはならない
     assert not matching.sizes_match(1_000_000, 1_019_000)  # 大きいメールでも幅は同じ
 

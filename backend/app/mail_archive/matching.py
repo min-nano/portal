@@ -28,9 +28,9 @@ TOKYO = timezone(timedelta(hours=9))  # 画面とログの日付。夏時間は�
 
 # 大きさの許容幅。IMAP の RFC822.SIZE は正確なバイト数、Gmail の sizeEstimate は、API で取り込んだ
 # メールでは元のメールに Gmail が足す Received の 1 行（gmailapi.google.com。実測 121 バイト）の分だけ
-# 大きい。日付や ID の桁で数バイト変わりうるので幅をとる。Gmail のほうが小さくなることは無い
+# 大きい。日付や ID の桁で数バイト変わりうる分だけ幅をとる。Gmail のほうが小さくなることは無い
 # （docs/tools/imap-gmail-archive.md）。
-SIZE_TOLERANCE_BYTES = 512
+SIZE_TOLERANCE_BYTES = 160
 
 
 @dataclass(frozen=True)
