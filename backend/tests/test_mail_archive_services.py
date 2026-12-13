@@ -384,7 +384,7 @@ def test_start_delete_job_failures(monkeypatch):
             raise requests.ConnectionError("down")
 
     monkeypatch.setattr(jobs, "_session", Unreachable)
-    with pytest.raises(jobs.JobError, match="（down）。承認は残したので"):
+    with pytest.raises(jobs.JobError, match="（ConnectionError）。承認は残したので"):
         jobs.start_delete_job()
 
 
@@ -412,9 +412,8 @@ def test_start_job_runs_the_given_job(monkeypatch):
         jobs.start_job("mail-archive-copy")
 
 
-def test_start_job_reports_auth_and_network_failures(monkeypatch):
+def test_start_job_reports_auth_and_network_failures(monkeypatch, capsys):
     import google.auth.exceptions
-    import requests
 
     for error in (google.auth.exceptions.RefreshError("no token"), requests.ConnectionError("down")):
 
@@ -423,8 +422,11 @@ def test_start_job_reports_auth_and_network_failures(monkeypatch):
                 raise error
 
         monkeypatch.setattr(jobs, "_session", Broken)
-        with pytest.raises(jobs.JobError, match="起動できませんでした"):
+        with pytest.raises(jobs.JobError) as raised:
             jobs.start_job("projects/p/locations/r/jobs/j")
+        # 画面に出す文言には例外の種類だけを入れ、例外の文はログに残す
+        assert str(raised.value) == f"ジョブを起動できませんでした（{type(error).__name__}）。"
+        assert repr(error) in capsys.readouterr().err
 
 
 def test_the_run_session_is_made_once(monkeypatch):

@@ -34,6 +34,7 @@ _PARENT = re.compile(r"^projects/[^/]+/locations/[^/]+$")
 _NAME = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")  # Cloud Run のジョブの名前
 # 分・時・日・月・曜日の、取りうる値（曜日の 7 は 0 と同じ日曜）
 _RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+_NUMBER = re.compile(r"[0-9]+")  # str.isdigit は「²」なども数とみなし、int() で落ちるため ASCII の数字だけ
 
 
 class TriggerError(Exception):
@@ -64,17 +65,17 @@ def _field(text: str, low: int, high: int) -> frozenset:
         step = 1
         if "/" in part:
             part, _, step_text = part.partition("/")
-            if not step_text.isdigit() or int(step_text) < 1:
+            if not _NUMBER.fullmatch(step_text) or int(step_text) < 1:
                 raise TriggerError(f"cron の間隔が正しくありません: {text}")
             step = int(step_text)
         if part == "*":
             start, end = low, high
         elif "-" in part:
             first, _, last = part.partition("-")
-            if not first.isdigit() or not last.isdigit():
+            if not _NUMBER.fullmatch(first) or not _NUMBER.fullmatch(last):
                 raise TriggerError(f"cron の範囲が正しくありません: {text}")
             start, end = int(first), int(last)
-        elif part.isdigit():
+        elif _NUMBER.fullmatch(part):
             start = int(part)
             end = high if step > 1 else start  # 「3/6」は cron と同じく 3 から上限まで 6 ごと
         else:

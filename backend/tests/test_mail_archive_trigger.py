@@ -67,6 +67,9 @@ def test_several_entries_and_blank_parts():
         ("a=0 1-x * * 1", "範囲"),
         ("a=0 */0 * * 1", "間隔"),
         ("a=0 */x * * 1", "間隔"),
+        ("a=0 ² * * 1", "値"),
+        ("a=0 1-² * * 1", "範囲"),
+        ("a=0 */² * * 1", "間隔"),
     ],
 )
 def test_mistakes_are_refused(text, message):

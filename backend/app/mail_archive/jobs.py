@@ -20,6 +20,7 @@ MAIL_ARCHIVE_DELETE_JOB・MAIL_ARCHIVE_DRY_RUN_JOB で受け取る。デプロ�
 
 import os
 import re
+import sys
 import threading
 
 import google.auth
@@ -74,7 +75,9 @@ def start_job(name: str) -> None:
     try:
         resp = _session().post(f"{_API}/{name}:run", json={})
     except (google.auth.exceptions.GoogleAuthError, requests.RequestException) as e:
-        raise JobError(f"ジョブを起動できませんでした（{e}）。") from e
+        # 例外の文は長く、URL（プロジェクト ID）も入るので、画面に出す文言には種類だけを入れ、文はログに残す
+        print(f"ジョブ {name} を起動できませんでした: {e!r}", file=sys.stderr)
+        raise JobError(f"ジョブを起動できませんでした（{type(e).__name__}）。") from e
     if resp.status_code != 200:
         raise JobError(f"ジョブを起動できませんでした（HTTP {resp.status_code}）。")
 
