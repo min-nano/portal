@@ -242,7 +242,10 @@ def _all_leaves(part):
 
 
 def _has_plain_text(part) -> bool:
-    return any(_is_text_piece(leaf) and leaf.get_content_type() == "text/plain" for leaf in _all_leaves(part))
+    return any(
+        _is_text_piece(leaf) and leaf.get_content_type() == "text/plain" and _content(leaf).strip()
+        for leaf in _all_leaves(part)
+    )
 
 
 def _related_root(part, children):
@@ -254,71 +257,67 @@ def _related_root(part, children):
     return children[0]
 
 
-def _leaves(part, cids: set[str], shown: bool = True):
-    """末端のパートを、表示の順に (パート, 本文として見せる版の中か) で返す。
+def _is_file(part) -> bool:
+    return part.get_content_disposition() == "attachment" or part.get_filename() is not None
 
-    * multipart/alternative は同じ内容の版違い。本文として見せるのは、名前の無い text/plain のある最初の版
-      （無ければいちばん後ろの版）で、ほかの版の文は捨てる。添付はどの版からも返す（同じものは _split_parts が
-      1 つにする）。Apple Mail の alternative[text/plain, mixed[text/html, 添付, text/html]] では、添付は後ろの版にしか無い
-    * multipart/related のルート（start で指すもの、無ければ最初）以外は HTML に埋め込むものなので、添付（attachment）か、
-      名前があって cid: で参照されていないものだけを返す
-    * 転送されたメール（message/rfc822）は、中をたどらず 1 つの添付として返す。中身の無い multipart は何も返さない
+
+def _leaves(part):
+    """本文のかけらと添付の候補になる末端のパートを、表示の順に返す。
+
+    * multipart/alternative は同じ内容の版違い。本文として見せるのは、中身のある名前の無い text/plain を持つ最初の版
+      （無ければいちばん後ろの版）。ほかの版からは、名前のあるもの・attachment のもの（ファイル）だけを返す
+      （同じものは _split_parts が 1 つにする。text/watch-html などの版は返さない）。Apple Mail の
+      alternative[text/plain, mixed[text/html, 添付, text/html]] では、添付は後ろの版にしか無い
+    * multipart/related のルート（start で指すもの、無ければ最初）以外は HTML に埋め込むもの（RFC 2387）なので、
+      attachment のものだけを返す
+    * 転送されたメール（message/rfc822）は、中をたどらず 1 つの添付として返す。中身の無い multipart は返さない
+      （境界の見つからない multipart は、中身があれば 1 つの添付として返す）
     """
     if part.get_content_type() == "message/rfc822" or not part.is_multipart():
-        if part.get_content_maintype() != "multipart":
-            yield part, shown
+        if part.get_content_maintype() != "multipart" or str(part.get_payload()).strip():
+            yield part
         return
     children = list(part.iter_parts())
     kind = part.get_content_type()
     if kind == "multipart/alternative":
         chosen = next((child for child in children if _has_plain_text(child)), children[-1])
         for child in children:
-            yield from _leaves(child, cids, shown and child is chosen)
+            yield from (leaf for leaf in _leaves(child) if child is chosen or _is_file(leaf))
         return
     root = _related_root(part, children) if kind == "multipart/related" else None
     for child in children:
-        if root is not None and child is not root and _is_resource(child, cids):
-            continue
-        yield from _leaves(child, cids, shown)
+        if root is None or child is root or child.get_content_disposition() == "attachment":
+            yield from _leaves(child)
 
 
-def _is_resource(part, cids: set[str]) -> bool:
-    """multipart/related の中の、HTML に埋め込むもの（添付でなく、名前が無いか cid: で参照されているもの）か。"""
-    if part.is_multipart() or part.get_content_disposition() == "attachment":
-        return False
-    return part.get_filename() is None or _content_id(part) in cids
-
-
-def _split_parts(parsed) -> tuple[list[str], list]:
-    """本文のかけらのテキスト（表示の順）と、添付として書き出すパート。
+def _split_parts(parsed) -> tuple[list[str], list[tuple]]:
+    """本文のかけらのテキスト（表示の順）と、添付として書き出す (パート, 中身)。
 
     本文は、見せる版の中の名前の無い text/plain・text/html を表示の順につないだもの（Apple Mail は本文の途中に添付を
-    置くと前後の文を別のパートに分け、メーリングリストは末尾に文を足す）。同じ文のかけら（mixed に text/plain と
-    text/html の両方を入れたメールなど）は 1 つにする。名前の無いテキストが無ければ get_body の本文にする。
-    HTML の本文が cid: で参照している画像と、中身も名前も同じ添付の二つ目は書き出さない。
+    置くと前後の文を別のパートに分け、メーリングリストは末尾に文を足す。かけらは減らさず、同じ文が続いても残す）。
+    中身のあるかけらが無ければ get_body の本文にする。HTML の本文が cid: で参照している画像と、中身も名前も同じ
+    添付の二つ目（alternative のどの版にもあるもの）は書き出さない。
     """
     cids = _referenced_cids(parsed)
-    texts, seen_texts, parts, seen_parts = [], set(), [], set()
-    for part, shown in _leaves(parsed, cids):
+    texts, parts, seen = [], [], set()
+    for part in _leaves(parsed):
         if _is_text_piece(part):
             text = _as_text(part)
-            key = " ".join(text.split())
-            if shown and key not in seen_texts:
-                seen_texts.add(key)
+            if text.strip():
                 texts.append(text)
             continue
         if _is_embedded(part, cids):
             continue
         data = _attachment_bytes(part)
         key = (part.get_content_type(), part.get_filename(), hashlib.sha256(data).hexdigest() if data else id(part))
-        if key not in seen_parts:
-            seen_parts.add(key)
-            parts.append(part)
+        if key not in seen:
+            seen.add(key)
+            parts.append((part, data))
     if not texts:
         body = parsed.get_body(preferencelist=("plain", "html"))
         if body is not None:
             texts = [_as_text(body)]
-            parts = [part for part in parts if part is not body]
+            parts = [(part, data) for part, data in parts if part is not body]
     return texts, parts
 
 
@@ -365,12 +364,11 @@ def build(raw: bytes, folder_label: str, message: imap.Message, prefix: str, exp
         "exported_at": exported_at.isoformat(),
     }
     exported = Exported(document)
-    for part in parts:  # 何を添付として書き出すかは _split_parts
+    for part, data in parts:  # 何を添付として書き出すかは _split_parts
         index = len(document["attachments"]) + 1
         mime_type = part.get_content_type()
         default = "forwarded.eml" if mime_type == "message/rfc822" else f"attachment-{index}"
         original = safe_name(part.get_filename(), default)
-        data = _attachment_bytes(part)
         entry = {"name": original, "content_type": mime_type, "size": len(data or b""), "file": None}
         if data is None:
             entry["note"] = "中身を読めなかったので書き出していません"

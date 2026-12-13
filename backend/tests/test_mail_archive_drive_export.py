@@ -351,7 +351,7 @@ def test_text_pieces_of_either_kind_are_kept_in_order():
 
 
 def test_resources_of_a_related_part_are_not_written():
-    """related のルート以外で、名前の無いものと cid: で参照されているものは埋め込み。名前があって参照されていないものは書く。"""
+    """related のルート以外は埋め込み（名前があっても）。attachment のものだけを書く。"""
     banner = EmailMessage()
     banner.set_content(b"PNG", maintype="image", subtype="png", disposition="inline")
     logo = EmailMessage()
@@ -361,7 +361,7 @@ def test_resources_of_a_related_part_are_not_written():
     html = part('<p>本文</p><img src="cid:l@x">', "html")
     message = multipart("alternative", part("本文", "plain"), multipart("related", html, banner, logo, named, attached))
     exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
-    assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf", "b.pdf"]
+    assert [e["name"] for e in exported.document["attachments"]] == ["b.pdf"]
 
 
 def test_the_root_of_a_related_part_follows_its_start_parameter():
@@ -385,10 +385,34 @@ def test_the_plain_version_is_the_body_even_when_it_comes_last():
     assert exported.document["body"] == "テキストの版"
 
 
-def test_a_plain_copy_and_an_html_copy_side_by_side_are_not_doubled():
-    message = multipart("mixed", part("こんにちは", "plain"), part("<p>こんにちは</p>", "html"))
+def test_repeated_pieces_of_the_body_are_all_kept():
+    message = multipart(
+        "mixed", part("写真:", "plain"), part(b"A", "pdf", filename="1.pdf"), part("写真:", "plain"),
+        part(b"B", "pdf", filename="2.pdf"), part("\n", "plain"),
+    )
     exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
-    assert exported.document["body"] == "こんにちは"
+    assert exported.document["body"] == "写真:\n写真:"  # 中身の無いかけら（Apple Mail の末尾の改行だけのもの）はつながない
+
+
+def test_other_versions_of_an_alternative_only_give_files():
+    """Apple Watch 向け（text/watch-html）などの版は書かない。"""
+    watch = EmailMessage()
+    watch.set_content("<b>本文</b>", subtype="watch-html")
+    message = multipart("alternative", part("本文", "plain"), watch, part("<p>本文</p>", "html"))
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["body"] == "本文" and exported.document["attachments"] == []
+
+
+def test_an_empty_plain_version_falls_back_to_the_html_version():
+    message = multipart("alternative", part("", "plain"), part("<p>本当の本文</p>", "html"))
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["body"] == "本当の本文"
+
+
+def test_a_multipart_without_its_boundary_is_written_as_a_file():
+    raw = b"Content-Type: multipart/mixed; boundary=zz\n\nhello body text\n"
+    exported = drive_export.build(raw, "x", mail(1), "p", NOW)
+    assert [e["content_type"] for e in exported.document["attachments"]] == ["multipart/mixed"]
 
 
 def test_a_named_inline_text_file_is_an_attachment_not_the_body():
