@@ -28,7 +28,10 @@ portal-api（Cloud Run サービス）
 Secret Manager  imap-password--<チャンネル>--<メールアドレスのハッシュ>（パスワード）
 Firestore       mail_archive/<email>（設定・前回の結果）。パスワードと、取り込んだメールの一覧は持たない
 
-Cloud Scheduler（週 1 回）
+Cloud Scheduler（毎時 0 分）
+  ▼
+mail-archive-trigger（Cloud Run ジョブ。起動専用）
+  │ 表（MAIL_ARCHIVE_TRIGGERS）で予定の来たジョブを起動する。コピーは週 1 回（月曜 3:00）
   ▼
 mail-archive-copy（Cloud Run ジョブ）
   │ 予定日の来た利用者について、設定の日数（既定 30 日）より古く Gmail に無いメールを insert
@@ -290,7 +293,8 @@ Apple アカウントの設定の変更には使えず、利用者が `account.a
 | portal-api | シークレットの作成、版の追加・破棄、シークレットの削除（`secrets.create`・`versions.add`・`versions.destroy`・`secrets.delete`）。**版の読み取り（`versions.access`）は付けない** | カスタムロールにし、IAM の条件 `resource.name.startsWith("projects/<番号>/secrets/imap-password--")` で絞る（作成も含めて効く。下記） |
 | コピー・削除のジョブ | 版の読み取り（`roles/secretmanager.secretAccessor`） | 同じ条件で絞る |
 | デプロイ用 SA | シークレットの一覧と削除（プレビューの片付け） | 削除は同じ条件で絞る。一覧はプロジェクトに対して判定されるので絞れない（名前とラベルしか見えない） |
-| デプロイ用 SA（Scheduler） | Scheduler のジョブを読む・作る・変える（`cloudscheduler.jobs.get`・`create`・`update`）と、Scheduler の SA を付けること（`iam.serviceAccountUser`） | 消す・止める権限は付けない。ジョブを起動する権限（`run.invoker`）は、もともと持つ `run.admin` で付ける |
+| デプロイ用 SA（Scheduler） | Scheduler のジョブを読む・作る・変える（`cloudscheduler.jobs.get`・`create`・`update`）と、Scheduler の SA を付けること（`iam.serviceAccountUser`。Scheduler のジョブと、起動専用のジョブに付ける） | 消す・止める権限は付けない。ジョブを起動する権限（`run.invoker`）は、もともと持つ `run.admin` で、ジョブごとに付ける |
+| Scheduler の SA | 起動専用のジョブと、コピーのジョブを起動する（`run.invoker`。その 2 つのジョブにだけ） | 起動専用のジョブはこの SA で動く。Gmail・Drive・Firestore・Secret Manager の権限は持たない |
 
 * インターネットに面した portal-api は、**保存した後のパスワードを読めない**。画面にも返さない
 * 名前の条件は**シークレットの作成にも効きます**（作るシークレットの名前で判定される）。実際の GCP プロジェクトで、条件付きの
@@ -341,11 +345,11 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
 ## デプロイ
 
 * ジョブのコードは `backend/app/mail_archive/` にあり、portal-api と同じイメージを
-  `python -m app.mail_archive.copy_job`・`delete_job`・`dry_run_job` で動かす
+  `python -m app.mail_archive.copy_job`・`delete_job`・`dry_run_job`・`trigger_job` で動かす
   （IMAP は Python 標準の `imaplib`。Gmail は Drive と同じ代理アクセスの仕組み `google_drive.delegated_scoped_session`）
-* `deploy.yml` が本番のデプロイのたびに、portal-api のイメージで 3 つのジョブ（`mail-archive-copy`・
-  `mail-archive-delete`・`mail-archive-dry-run`）を作り直し、Scheduler のジョブ `mail-archive-copy-weekly` を作るか同じ設定に
-  そろえる。リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL`・`MAIL_ARCHIVE_SCHEDULER_SA_EMAIL`
+* `deploy.yml` が本番のデプロイのたびに、portal-api のイメージで 4 つのジョブ（`mail-archive-copy`・
+  `mail-archive-delete`・`mail-archive-dry-run`・`mail-archive-trigger`）を作り直し、Scheduler のジョブ `mail-archive-trigger-hourly`
+  を作るか同じ設定にそろえる（ジョブのデプロイに失敗したときは、Scheduler のジョブには触れない）。リポジトリ変数 `MAIL_ARCHIVE_COPY_SA_EMAIL`・`MAIL_ARCHIVE_DELETE_SA_EMAIL`・`MAIL_ARCHIVE_SCHEDULER_SA_EMAIL`
   が無ければ作らない（このツールを使わない環境）
 * 実行中の様子は Cloud Run のジョブの実行のログに出る（始めと終わり、利用者ごとの開始と、飛ばした理由（コピーは、前回から間隔がたっていない・設定が足りない）、フォルダごとの対象の件数、
   Gmail をどこまで遡ったか（ページごと）、IMAP サーバーの機能とゴミ箱へ移す方法、照合キーが合ったメールの大きさの差、コピーは 100 通ごと・削除は移すまとまりごとの進み具合、時間切れや
@@ -353,7 +357,16 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
   件名や差出人などメールの中身は出さない
 * 1 回の実行で使う時間は 6 時間まで（環境変数 `MAIL_ARCHIVE_TIME_BUDGET_MINUTES` で変えられる）。
   タスクの時間の上限はそれより長い 7 時間
-* Cloud Scheduler（週 1 回、深夜）からはコピーのジョブだけを起動する（削除のジョブは、コピーのジョブか承認ボタンが、ドライランのジョブはドライランのボタンが起動する）。
+* Cloud Scheduler は、毎時 0 分に起動専用のジョブ（`mail-archive-trigger`）だけを起動する。起動専用のジョブは、環境変数
+  `MAIL_ARCHIVE_TRIGGERS` の表（ジョブの名前と cron（分 時 日 月 曜日。日本時間）を `=` でつなぎ、`|` で区切る。
+  `deploy.yml` に書く）を見て、その時刻に予定のあるジョブを引数なしで起動する。今の表はコピーのジョブの週 1 回（月曜 3:00）だけ
+  （削除のジョブは、コピーのジョブか承認ボタンが、ドライランのジョブはドライランのボタンが起動する）。
+  * Scheduler のジョブを 1 つにまとめ、ジョブごとの頻度は表で変える（Scheduler のジョブを足さずに済む）。起動専用のジョブは
+    Scheduler の SA で動き、ジョブを起動する権限しか持たないので、ジョブごとに分けた権限はそのまま
+  * 毎時 0 分にしか動かないので、分は `0` だけを受け付ける（ほかの分は二度と来ないため、書き間違いとして何も起動しない）。数は半角の数字で書く。
+    日と曜日の両方を指定したとき（どちらも「*」で始まらないとき）は、cron と同じくどちらかに合えば起動する
+  * 起動の時刻は、Scheduler の起動が前後に少しずれるのを見込んで、いちばん近い 0 分に丸めて表と比べる。起動に失敗したジョブがあっても残りは起動し、
+    実行を失敗として残す（その回はやり直さない。コピーのジョブは、次の回に間隔がたった利用者をまとめて処理する）
   Scheduler のジョブと、ジョブを起動する権限（`run.invoker`）は、デプロイのたびに `deploy.yml` がそろえる。デプロイ用 SA には
   Scheduler のジョブを読む・作る・変える権限だけを付け、消す・止める権限は付けない（ジョブの IAM の変更は、もともと持つ
   `run.admin` に含まれる）
@@ -365,7 +378,7 @@ PR を閉じたときの片付け（`preview-cleanup.yml`。閉じた PR の取�
 | 場所 | 中身 |
 | --- | --- |
 | `backend/app/tools/imap_gmail_archive.py` | 設定の読み書き・接続の確認・削除の承認の API |
-| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と照合キーの突き合わせ、Secret Manager、3 つのジョブ（コピー・削除・ドライラン）の入口 |
+| `backend/app/mail_archive/` | IMAP の読み書き、Gmail への insert と照合キーの突き合わせ、Secret Manager、4 つのジョブ（コピー・削除・ドライラン・起動専用）の入口 |
 | `frontend/src/imap-gmail-archive/` | 設定の画面と、前回の結果の表示 |
 
 テストでは IMAP サーバーと Gmail・Secret Manager・Firestore を偽物に差し替え、特に**削除の条件**（Gmail に無い・

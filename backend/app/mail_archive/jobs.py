@@ -1,4 +1,4 @@
-"""削除とドライランのジョブ（Cloud Run ジョブ）の起動。
+"""ジョブ（Cloud Run ジョブ）の起動。
 
 削除のジョブを起動するのは 2 か所:
 
@@ -6,9 +6,10 @@
   * 削除を「コピーの直後に自動」にした利用者がいたときの、コピーのジョブの終わり
 
 ドライランのジョブ（dry_run_job.py）は、画面のドライランのボタン（portal-api）が起動する。
+コピーのジョブは、起動専用のジョブ（trigger_job.py）が start_job で起動する。
 
-どちらも引数なしで起動する（run.jobs.run。roles/run.invoker をこの 2 つのジョブにだけ
-付ける）。引数や環境変数を差し替える権限（runWithOverrides）は持たせず、削除の
+どれも引数なしで起動する（run.jobs.run。roles/run.invoker を、起動する側の SA に、起動する
+ジョブにだけ付ける）。引数や環境変数を差し替える権限（runWithOverrides）は持たせず、削除の
 ジョブは Firestore で承認済みの利用者だけを、ドライランのジョブは依頼のある利用者
 だけを処理する。
 
@@ -19,9 +20,12 @@ MAIL_ARCHIVE_DELETE_JOB・MAIL_ARCHIVE_DRY_RUN_JOB で受け取る。デプロ�
 
 import os
 import re
+import sys
 import threading
 
 import google.auth
+import google.auth.exceptions
+import requests
 from google.auth.transport.requests import AuthorizedSession
 
 from ..errors import PortalError
@@ -58,12 +62,24 @@ def _session() -> AuthorizedSession:
 def _start(name: str, what: str, kept: str) -> None:
     if not _JOB.match(name):
         raise JobError(f"{what}のジョブがこの環境にはありません（{kept}）。")
-    resp = _session().post(f"{_API}/{name}:run", json={})
+    try:
+        start_job(name)
+    except JobError as e:
+        raise JobError(f"{what}の{e}{kept}ので、もう一度押してください。") from e
+
+
+def start_job(name: str) -> None:
+    """名前を指定してジョブを起動する（起動専用のジョブが使う。trigger_job.py）。"""
+    if not _JOB.match(name):
+        raise JobError(f"ジョブの名前が正しくありません（{name}）。")
+    try:
+        resp = _session().post(f"{_API}/{name}:run", json={})
+    except (google.auth.exceptions.GoogleAuthError, requests.RequestException) as e:
+        # 例外の文は長く、URL（プロジェクト ID）も入るので、画面に出す文言には種類だけを入れ、文はログに残す
+        print(f"ジョブ {name} を起動できませんでした: {e!r}", file=sys.stderr)
+        raise JobError(f"ジョブを起動できませんでした（{type(e).__name__}）。") from e
     if resp.status_code != 200:
-        raise JobError(
-            f"{what}のジョブを起動できませんでした（HTTP {resp.status_code}）。"
-            f"{kept}ので、もう一度押してください。"
-        )
+        raise JobError(f"ジョブを起動できませんでした（HTTP {resp.status_code}）。")
 
 
 def start_delete_job() -> None:

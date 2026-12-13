@@ -9,6 +9,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import requests
 from google.api_core import exceptions as google_exceptions
 
 from app import google_drive, settings_store
@@ -374,7 +375,16 @@ def test_start_delete_job_failures(monkeypatch):
         jobs.start_delete_job()
     monkeypatch.setenv("MAIL_ARCHIVE_DELETE_JOB", JOB)
     monkeypatch.setattr(jobs, "_session", lambda: FakeSession({("POST", ":run"): Resp(403)}))
-    with pytest.raises(jobs.JobError, match="HTTP 403"):
+    with pytest.raises(jobs.JobError) as raised:
+        jobs.start_delete_job()
+    assert str(raised.value) == "削除のジョブを起動できませんでした（HTTP 403）。承認は残したので、もう一度押してください。"
+
+    class Unreachable:
+        def post(self, url, json):
+            raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(jobs, "_session", Unreachable)
+    with pytest.raises(jobs.JobError, match="（ConnectionError）。承認は残したので"):
         jobs.start_delete_job()
 
 
@@ -388,6 +398,35 @@ def test_start_dry_run_job(monkeypatch):
     monkeypatch.delenv("MAIL_ARCHIVE_DRY_RUN_JOB")
     with pytest.raises(jobs.JobError, match="ドライランのジョブがこの環境にはありません（依頼は残した）"):
         jobs.start_dry_run_job()
+
+
+def test_start_job_runs_the_given_job(monkeypatch):
+    copy = "projects/proj/locations/asia-northeast1/jobs/mail-archive-copy"
+    session = FakeSession({("POST", f"{copy}:run"): [Resp(), Resp(500)]})
+    monkeypatch.setattr(jobs, "_session", lambda: session)
+    jobs.start_job(copy)
+    assert session.calls == [("POST", f"https://run.googleapis.com/v2/{copy}:run", {"json": {}})]
+    with pytest.raises(jobs.JobError, match="HTTP 500"):
+        jobs.start_job(copy)
+    with pytest.raises(jobs.JobError, match="名前が正しくありません"):
+        jobs.start_job("mail-archive-copy")
+
+
+def test_start_job_reports_auth_and_network_failures(monkeypatch, capsys):
+    import google.auth.exceptions
+
+    for error in (google.auth.exceptions.RefreshError("no token"), requests.ConnectionError("down")):
+
+        class Broken:
+            def post(self, url, json, error=error):
+                raise error
+
+        monkeypatch.setattr(jobs, "_session", Broken)
+        with pytest.raises(jobs.JobError) as raised:
+            jobs.start_job("projects/p/locations/r/jobs/j")
+        # 画面に出す文言には例外の種類だけを入れ、例外の文はログに残す
+        assert str(raised.value) == f"ジョブを起動できませんでした（{type(error).__name__}）。"
+        assert repr(error) in capsys.readouterr().err
 
 
 def test_the_run_session_is_made_once(monkeypatch):
