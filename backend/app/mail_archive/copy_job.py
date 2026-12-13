@@ -20,7 +20,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from ..errors import PortalError
-from . import common, gmail, imap, jobs, matching, passwords, store
+from . import common, gmail, imap, jobs, passwords, store
 
 DEFAULT_AGE_DAYS = 30
 DEFAULT_INTERVAL_WEEKS = 4
@@ -149,8 +149,8 @@ def _insert(mailbox, session, pending, validity, deadline, status):
             progress(done)
         message = candidate.message
         # IMAP に同じメールが 2 通あれば（同じフォルダの重複など）、1 通だけ取り込む。
-        # 照合キーが同じでも大きさが違えば別のメールとして取り込む（common.find と同じ規則）。
-        if any(matching.sizes_match(message.size, size) for size in inserted[message.key]):
+        # 照合キーが同じでも大きさが違えば別のメールとして取り込む（IMAP どうしなので、大きさは同じはず）。
+        if message.size in inserted[message.key]:
             status["already"] += 1
             continue
         name = candidate.folder["name"]

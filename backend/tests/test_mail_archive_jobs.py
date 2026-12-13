@@ -766,7 +766,8 @@ def test_size_differences_are_logged_without_the_contents(world, monkeypatch, ca
     world.gmail_messages = [
         in_gmail(a, size=10_000),
         in_gmail(b, size=10_150),
-        in_gmail(b, size=50_000),  # いちばん近いほう（差 150）と比べる
+        in_gmail(b, size=50_000),  # 合うほう（差 150）と比べる
+        in_gmail(b, size=9_990),  # 差は小さいが、Gmail のほうが小さいので合わない
         in_gmail(c, size=20_000),
         in_gmail(d, size=5_000),
     ]
@@ -775,7 +776,7 @@ def test_size_differences_are_logged_without_the_contents(world, monkeypatch, ca
     out = capsys.readouterr().out
     assert "IMAP の機能: IMAP4rev1 MOVE（ゴミ箱へ移す方法: UID MOVE）" in out
     assert "照合キーが合った 4 通のうち、大きさも合った 2 通、合わなかった 2 通" in out
-    assert "最小 0・中央 75・最大 150 バイト、差 0 は 1 通、IMAP 側との比の最大 1.50%" in out
+    assert "最小 0・中央 75・最大 150 バイト、差 0 は 1 通" in out
     assert "大きさが合わなかったもの: フォルダ「Archive」UID 4、IMAP 10000 バイト・Gmail 20000 バイト（差 10000）" in out
     assert "ほか 1 通" in out
     assert "件名" not in out and "example.com" not in out

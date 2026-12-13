@@ -99,31 +99,30 @@ _SIZE_SAMPLES = 20  # 大きさが合わなかったメールを、ログに何�
 def report_sizes(by_key: dict, candidates: list[Candidate]) -> None:
     """照合キーが合ったメールの大きさの差（Gmail − IMAP）をログに出す。
 
-    大きさの許容幅（matching.SIZE_TOLERANCE_*）を実測で決め直すため。差はいちばん近い Gmail の
-    メールとのもの。件名などの中身は出さず、フォルダ・UID・大きさだけを出す。
+    大きさの許容幅（matching.SIZE_TOLERANCE_BYTES）を実測で決め直すため。差はいちばん近い Gmail の
+    メールとのもの（合うものがあればそれとのもの）。件名などの中身は出さず、フォルダ・UID・大きさだけを出す。
     """
-    matched = []  # (差, IMAP の大きさ)
-    missed = []  # (候補, 差)
+    matched = []  # 差
+    missed = []  # (候補, いちばん近い差)
     for candidate in candidates:
         message = candidate.message
         found = by_key.get(message.key, []) if message.key is not None else []
         if not found:
             continue
-        diff = min((m.size - message.size for m in found), key=abs)
-        if matching.sizes_match(message.size, message.size + diff):
-            matched.append((diff, message.size))
+        diffs = [m.size - message.size for m in found]
+        fits = [d for d in diffs if matching.sizes_match(message.size, message.size + d)]
+        if fits:
+            matched.append(min(fits))
         else:
-            missed.append((candidate, diff))
+            missed.append((candidate, min(diffs, key=abs)))
     print(
         f"  大きさの照合: 照合キーが合った {len(matched) + len(missed)} 通のうち、"
         f"大きさも合った {len(matched)} 通、合わなかった {len(missed)} 通"
     )
     if matched:
-        diffs = [d for d, _ in matched]
-        ratio = max(abs(d) / max(size, 1) for d, size in matched) * 100
         print(
-            f"  大きさの差（Gmail − IMAP、合ったもの）: 最小 {min(diffs)}・中央 {int(statistics.median(diffs))}・"
-            f"最大 {max(diffs)} バイト、差 0 は {diffs.count(0)} 通、IMAP 側との比の最大 {ratio:.2f}%"
+            f"  大きさの差（Gmail − IMAP、合ったもの）: 最小 {min(matched)}・中央 {int(statistics.median(matched))}・"
+            f"最大 {max(matched)} バイト、差 0 は {matched.count(0)} 通"
         )
     for candidate, diff in missed[:_SIZE_SAMPLES]:
         label = candidate.folder.get("label") or candidate.folder["name"]

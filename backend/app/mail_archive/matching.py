@@ -2,7 +2,7 @@
 
 Message-ID は送る側のソフトが付けるもので、一意である保証はない（使い回すソフトや
 迷惑メールがある）。そこで Message-ID・Date・From・Subject の 4 つのヘッダーがすべて
-同じで、大きさもほぼ同じときだけ同じメールとみなす。どれも Gmail の
+同じで、大きさも合う（Gmail が足す分だけ大きい）ときだけ同じメールとみなす。どれも Gmail の
 gmail.metadata（本文は読めない）で読める。
 
   * 比べる前にそろえる: Subject と From は MIME のエンコード（=?UTF-8?B?…?=）を解いて
@@ -26,10 +26,11 @@ HEADERS = ("Message-ID", "Date", "From", "Subject")
 
 TOKYO = timezone(timedelta(hours=9))  # 画面とログの日付。夏時間は無いので固定でよい（tzdata に頼らない）
 
-# 大きさのずれの許容幅。IMAP の RFC822.SIZE は正確なバイト数、Gmail の sizeEstimate は
-# 見積もり。iCloud から取り込んだメールでは Gmail 側が 121 バイト大きいだけだった（docs/tools/imap-gmail-archive.md）。
-SIZE_TOLERANCE_BYTES = 2048
-SIZE_TOLERANCE_RATIO = 0.02
+# 大きさの許容幅。IMAP の RFC822.SIZE は正確なバイト数、Gmail の sizeEstimate は、API で取り込んだ
+# メールでは元のメールに Gmail が足す Received の 1 行（gmailapi.google.com。実測 121 バイト）の分だけ
+# 大きい。日付や ID の桁で数バイト変わりうるので幅をとる。Gmail のほうが小さくなることは無い
+# （docs/tools/imap-gmail-archive.md）。
+SIZE_TOLERANCE_BYTES = 512
 
 
 @dataclass(frozen=True)
@@ -96,5 +97,5 @@ def epoch(key: Key) -> int | None:
 
 
 def sizes_match(imap_size: int, gmail_size: int) -> bool:
-    tolerance = max(SIZE_TOLERANCE_BYTES, imap_size * SIZE_TOLERANCE_RATIO)
-    return abs(imap_size - gmail_size) <= tolerance
+    """Gmail のほうが、0 から SIZE_TOLERANCE_BYTES バイトまで大きいときだけ合うとみなす。"""
+    return 0 <= gmail_size - imap_size <= SIZE_TOLERANCE_BYTES
