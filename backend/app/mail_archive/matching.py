@@ -27,7 +27,7 @@ HEADERS = ("Message-ID", "Date", "From", "Subject")
 TOKYO = timezone(timedelta(hours=9))  # 画面とログの日付。夏時間は無いので固定でよい（tzdata に頼らない）
 
 # 大きさのずれの許容幅。IMAP の RFC822.SIZE は正確なバイト数、Gmail の sizeEstimate は
-# 見積もり。実際に取り込んだメールで測って決め直す（docs/tools/imap-gmail-archive.md）。
+# 見積もり。iCloud から取り込んだメールでは Gmail 側が 121 バイト大きいだけだった（docs/tools/imap-gmail-archive.md）。
 SIZE_TOLERANCE_BYTES = 2048
 SIZE_TOLERANCE_RATIO = 0.02
 
