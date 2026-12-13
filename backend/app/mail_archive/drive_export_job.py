@@ -260,7 +260,7 @@ def _delete_old(session, files: list[dict], now: datetime, status: dict, owner: 
     kept = []
     removed = 0
     errors = []
-    # JSON から先に消す。途中で消せなくなっても、添付の無い JSON（読むと無いファイルを指す）を残さないため。
+    # JSON から先に消す。途中で止まっても、添付の欠けた JSON（読むと無いファイルを指す）が残りにくいように。
     for item in sorted(files, key=lambda item: not _is_json(item)):
         created = _created(item)
         old = drive_export.is_mine(item, owner) and created is not None and created < limit

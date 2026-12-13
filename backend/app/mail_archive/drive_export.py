@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from email import message_from_bytes, policy
 from html.parser import HTMLParser
+from urllib.parse import unquote
 
 from .. import google_drive
 from ..errors import PortalError
@@ -185,20 +186,22 @@ def _content(part) -> str:
 def body_text(message, more: list | None = None) -> tuple[str, bool]:
     """本文のテキスト（text/plain を優先し、無ければ HTML を文字にしたもの）と、切ったかどうか。
 
-    more は、本文の続きの text/plain のパート（_is_body_continuation）。本文が text/plain のときだけ後ろにつなぐ。
+    more は、本文の続きのパート（本文と同じ種類のテキスト。_is_text_piece）。後ろにつなぐ。
     """
     part = message.get_body(preferencelist=("plain", "html"))
     if part is None:
         return "", False
-    text = _content(part)
-    if part.get_content_type() == "text/html":
-        text = html_to_text(text)
-    elif more:
-        text = "\n".join(piece.rstrip("\r\n") for piece in [text, *(_content(extra) for extra in more)])
+    pieces = [_as_text(piece) for piece in [part, *(more or [])]]
+    text = "\n".join(piece.rstrip("\r\n") for piece in pieces)
     text = text.replace("\r\n", "\n").strip()
     if len(text) > MAX_BODY_CHARS:
         return text[:MAX_BODY_CHARS], True
     return text, False
+
+
+def _as_text(part) -> str:
+    text = _content(part)
+    return html_to_text(text) if part.get_content_type() == "text/html" else text
 
 
 _CID = re.compile(r"cid:([^\s\"'<>)]+)", re.IGNORECASE)
@@ -209,7 +212,8 @@ def _referenced_cids(message) -> set[str]:
     cids = set()
     for part in message.walk():
         if part.get_content_type() == "text/html":
-            cids.update(cid.lower() for cid in _CID.findall(_content(part)))
+            # cid: の URL は % で符号化されていることがある（RFC 2392。cid:logo%40x は <logo@x>）。
+            cids.update(unquote(cid).lower() for cid in _CID.findall(_content(part)))
     return cids
 
 
@@ -226,13 +230,31 @@ def _is_embedded(part, cids: set[str]) -> bool:
     return part.get_content_disposition() != "attachment" and _content_id(part) in cids
 
 
-def _is_body_continuation(part) -> bool:
-    """本文の続きの text/plain か（Apple Mail は、本文の途中に添付を置くと、前後の文を別のパートに分ける）。"""
+def _is_text_piece(part) -> bool:
+    """本文のかけらか（名前の無い、添付でない text/plain・text/html）。
+
+    Apple Mail は、本文の途中に添付を置くと、前後の文を別のパートに分ける。本文と同じ種類のものは本文の続きとして
+    つなぎ、違う種類のもの（text/plain の本文に対する HTML の版など）は捨てる。どちらも添付としては書き出さない。
+    """
     return (
-        part.get_content_type() == "text/plain"
+        part.get_content_type() in ("text/plain", "text/html")
         and part.get_content_disposition() != "attachment"
         and part.get_filename() is None
     )
+
+
+def _attachment_parts(part):
+    """添付の候補のパート。
+
+    multipart/alternative の下では iter_attachments が何も返さないので、その中の multipart（Apple Mail の
+    alternative[text/plain, mixed[text/html, 添付, text/html]] の mixed など）から探す。
+    """
+    if part.get_content_type() != "multipart/alternative":
+        yield from part.iter_attachments()
+        return
+    for child in part.iter_parts():
+        if child.is_multipart():
+            yield from _attachment_parts(child)
 
 
 def _header(message, name: str) -> str:
@@ -257,12 +279,11 @@ def build(raw: bytes, folder_label: str, message: imap.Message, prefix: str, exp
     """IMAP のメール（RFC 822）から、書き出す JSON の中身と添付ファイルを作る。"""
     parsed = message_from_bytes(raw, policy=policy.default)
     cids = _referenced_cids(parsed)
-    parts = [part for part in parsed.iter_attachments() if not _is_embedded(part, cids)]
+    parts = [part for part in _attachment_parts(parsed) if not _is_embedded(part, cids)]
     body_part = parsed.get_body(preferencelist=("plain", "html"))
-    more = []
-    if body_part is not None and body_part.get_content_type() == "text/plain":
-        more = [part for part in parts if _is_body_continuation(part)]
-        parts = [part for part in parts if not _is_body_continuation(part)]
+    body_type = body_part.get_content_type() if body_part is not None else None
+    more = [part for part in parts if _is_text_piece(part) and part.get_content_type() == body_type]
+    parts = [part for part in parts if not _is_text_piece(part)]
     body, truncated = body_text(parsed, more)
     flags = {f.lower() for f in message.flags}
     seconds = matching.epoch(message.key) if message.key else None

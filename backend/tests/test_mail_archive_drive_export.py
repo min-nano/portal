@@ -261,6 +261,45 @@ def test_apple_mail_inline_photo_is_written_and_the_body_is_joined():
     assert exported.document["body"] == "写真を送ります。\nよろしくお願いします。"
 
 
+def test_apple_mail_rich_text_attachments_are_found_under_the_alternative():
+    """Apple Mail の HTML のメール: alternative[text/plain, mixed[text/html, 添付, text/html]]。"""
+    message = plain("前の文\n\n後ろの文")
+    rich = EmailMessage()
+    rich.set_content("<p>前の文</p>", subtype="html")
+    rich.make_mixed()
+    rich.add_attachment(
+        b"%PDF", maintype="application", subtype="pdf", disposition="inline", filename="図面.pdf", cid="<d1>"
+    )
+    rich.add_attachment("<p>後ろの文</p>", subtype="html", disposition="inline")
+    message.make_alternative()
+    message.attach(rich)
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["name"] for e in exported.document["attachments"]] == ["図面.pdf"]
+    assert exported.document["body"] == "前の文\n\n後ろの文"
+
+
+def test_an_html_body_split_around_an_attachment_is_joined():
+    message = EmailMessage()
+    message.set_content("<p>前の文</p>", subtype="html")
+    message.make_mixed()
+    message.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="a.pdf")
+    message.add_attachment("<p>後ろの文</p>", subtype="html", disposition="inline")
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert [e["name"] for e in exported.document["attachments"]] == ["a.pdf"]
+    assert exported.document["body"] == "前の文\n後ろの文"
+
+
+def test_a_percent_encoded_cid_still_marks_the_logo_as_embedded():
+    message = EmailMessage()
+    message.set_content("<p>本文</p><img src=\"cid:logo%40x.example\">", subtype="html")
+    message.make_mixed()
+    message.add_attachment(
+        b"PNG", maintype="image", subtype="png", disposition="inline", filename="logo.png", cid="<logo@x.example>"
+    )
+    exported = drive_export.build(message.as_bytes(), "x", mail(1), "p", NOW)
+    assert exported.document["attachments"] == []
+
+
 def test_a_forwarded_part_without_a_payload_is_unreadable():
     class Part:
         def get_payload(self, decode=False):
