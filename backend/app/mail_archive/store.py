@@ -4,7 +4,13 @@
 
   <チャンネル>/mail_archive/<メールアドレス>
     { host, username, folders, trash_folder, available_folders, age_days,
-      interval_weeks, delete_mode, password_set, copy: {...}, delete: {...} }
+      interval_weeks, delete_mode, password_set, copy: {...}, delete: {...},
+      drive_export_enabled, drive_export_target: {id, name, driveId}|None, drive_export_folder_id,
+      drive_export_folder_drive, drive_export_old_folders: [{id, drive}],
+      drive_export: {...}, removed, removed_at }
+    設定を消したとき、書き出したファイルが Drive に残っていそうなら（書き出しを使っていた人も）、
+    フォルダのフィールドと removed: true（と消した時刻）だけを残す（書き出しのジョブが古いファイルを消し終えたら、
+    delete_if_removed で消す）。
 
   <チャンネル>/mail_archive_locks/<メールアドレス>
     { kind: "copy" | "delete", until: <期限>, token: <取った実行の印> }   処理中の印（下の acquire）
@@ -17,15 +23,24 @@ IMAP のパスワードはここには置かない（passwords.py）。取り込
 （処理中に利用者が設定を消していたら、書かない。merge だとドキュメントを作り直してしまう）。
 """
 
+import time
 import uuid
 
 from datetime import UTC, datetime, timedelta
 
 from google.api_core import exceptions as google_exceptions
+from google.cloud import firestore
 
 from .. import settings_store
 
 _USERS = "mail_archive"
+# 書き出しのジョブが書く、書き出し先のフォルダのフィールド（ジョブのファイルが残っているかもしれない場所）。
+FOLDER_FIELDS = (
+    "drive_export_folder_id",
+    "drive_export_folder_drive",
+    "drive_export_old_folders",
+)
+_REPLACE_TRIES = 5
 _LOCKS = "mail_archive_locks"
 
 # この実行が持っている（取ろうとしている）印。終了の合図（SIGTERM）を受けたときに、後片付け
@@ -49,6 +64,64 @@ def merge(email: str, values: dict) -> None:
     path = _user_path(_USERS, email)
     try:
         settings_store._client().document(path).set(values, merge=True)
+    except Exception as e:
+        raise settings_store._wrap_error(e) from e
+
+
+def replace_keeping_folders(email: str, values: dict, create: bool) -> dict:
+    """ドキュメントを values と、今ある書き出し先のフォルダのフィールド（FOLDER_FIELDS）だけにし、書いた中身を返す。
+
+    フォルダのフィールドは、読んだ時点のものを書き戻さず、そのまま残す（書き出しのジョブが同時に書いた
+    フォルダを消さないため）。読んでから書くまでに書き換えられたら、読み直してやり直す。ドキュメントが
+    無ければ、create のときだけ作る（作らなければ {} を返す）。
+    """
+    client = settings_store._client()
+    document = client.document(_user_path(_USERS, email))
+    try:
+        for attempt in range(_REPLACE_TRIES):
+            if attempt:
+                time.sleep(0.1 * attempt)  # 同時の書き込みが落ち着くのを少し待つ
+            held = document.get()
+            if not held.exists:
+                if not create:
+                    return {}
+                try:
+                    document.create(values)
+                except google_exceptions.AlreadyExists:
+                    continue  # 同時に作られた
+                return dict(values)
+            data = held.to_dict() or {}
+            gone = {name: firestore.DELETE_FIELD for name in data if name not in FOLDER_FIELDS and name not in values}
+            try:
+                document.update({**gone, **values}, option=client.write_option(last_update_time=held.update_time))
+            except (google_exceptions.FailedPrecondition, google_exceptions.NotFound):
+                continue  # 読んだ後に書き換えられた・消された
+            return {**{k: data[k] for k in FOLDER_FIELDS if k in data}, **values}
+    except Exception as e:
+        raise settings_store._wrap_error(e) from e
+    raise settings_store.SettingsError("設定が同時に書き換えられています。もう一度試してください。", 409)
+
+
+def delete_if_removed(email: str, removed_before: datetime) -> None:
+    """設定を消した利用者（removed）の、書き出しの片付けが終わったドキュメントを消す。
+
+    読んだ後に設定し直された・書き換えられたものは消さない（最後に書かれた時刻を条件にする）。
+    removed_before より後に消したもの（removed_at）も消さない（書き出しの途中だった実行が、作ったフォルダを
+    まだ書き留めるかもしれないため）。
+    """
+    try:
+        client = settings_store._client()
+        document = client.document(_user_path(_USERS, email))
+        held = document.get()
+        data = (held.to_dict() or {}) if held.exists else {}
+        if not data.get("removed") or data.get("drive_export_folder_id") or data.get("drive_export_old_folders"):
+            return
+        removed_at = data.get("removed_at")
+        if isinstance(removed_at, datetime) and removed_at >= removed_before:
+            return
+        document.delete(option=client.write_option(last_update_time=held.update_time))
+    except (google_exceptions.FailedPrecondition, google_exceptions.NotFound):
+        pass  # 読んだ後に書き換えられた・消された
     except Exception as e:
         raise settings_store._wrap_error(e) from e
 

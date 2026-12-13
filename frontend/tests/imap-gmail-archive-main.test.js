@@ -10,12 +10,15 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ prepare: null, api: null, send: null }));
+const mocks = vi.hoisted(() => ({ prepare: null, api: null, send: null, pick: null }));
 
 vi.mock('../src/page-start.js', () => ({
   startPage: ({ prepare }) => {
     mocks.prepare = prepare;
   },
+}));
+vi.mock('../src/drive-picker.js', () => ({
+  pickFile: (...args) => mocks.pick(...args),
 }));
 vi.mock('../src/api.js', () => ({
   apiGet: (path) => mocks.api(path),
@@ -156,6 +159,8 @@ describe('はじめての設定', () => {
       ageDays: 30,
       intervalWeeks: 1,
       deleteMode: 'auto',
+      driveExport: false,
+      driveExportFolder: null,
     });
     expect($('password').value).toBe(''); // パスワードは画面に残さない
     expect($('passwordHint').textContent).toContain('保存済み');
@@ -226,6 +231,91 @@ describe('保存済みの設定', () => {
     await open();
     expect($('deleteIssues').hidden).toBe(false);
     expect($('deleteIssueList').children).toHaveLength(1);
+  });
+
+  it('Google ドライブへの書き出しの選択と前回の結果、フォルダへのリンクを出す', async () => {
+    await open();
+    expect($('driveExport').value).toBe('off');
+    expect($('driveExportResult').textContent).toBe('');
+    expect($('driveExportFolder').hidden).toBe(true);
+    expect($('driveExportIssues').hidden).toBe(true);
+
+    initial = savedView({
+      driveExport: true,
+      driveExportFolderId: 'folder-1',
+      driveExportResult: {
+        finished_at: '2026-12-12T21:00:00Z',
+        since: '2026-12-11',
+        written: 2,
+        already: 0,
+        failed: 1,
+        deleted: 0,
+        failures: [{ date: '2026-12-12 09:00', folder: '受信トレイ', subject: '見積', reason: '書けません' }],
+      },
+    });
+    await open();
+    expect($('driveExport').value).toBe('on');
+    expect($('driveExportResult').textContent).toContain('2 通書き出し');
+    expect($('driveExportFolder').hidden).toBe(false);
+    expect($('driveExportLink').getAttribute('href')).toBe('https://drive.google.com/drive/folders/folder-1');
+    expect($('driveExportIssues').hidden).toBe(false);
+    expect($('driveExportIssueList').textContent).toBe('2026-12-12 09:00 受信トレイ「見積」: 書けません');
+    // 「する」に戻した直後は、やめていた間の片付けの一覧を出さない。
+    const cleanup = { finished_at: '2026-12-12T21:00:00Z', stopped: true, deleted: 0, failures: [{ reason: '手で消して' }] };
+    initial = savedView({ driveExport: false, driveExportResult: cleanup });
+    await open();
+    expect($('driveExportIssues').hidden).toBe(false);
+    initial = savedView({ driveExport: true, driveExportResult: cleanup });
+    await open();
+    expect($('driveExportIssues').hidden).toBe(true);
+
+    // フォルダを選んだら、選んだフォルダを開く。
+    initial = savedView({ driveExport: true, driveExportFolderId: 'folder-1', driveExportTarget: { id: 'mine', name: '受け箱' } });
+    await open();
+    expect($('driveExportLink').getAttribute('href')).toBe('https://drive.google.com/drive/folders/mine');
+    // 選択を外したあとは、ジョブが前回書いたフォルダを開く。どちらも無ければ出さない。
+    initial = savedView({ driveExport: false, driveExportFolderId: 'mine' });
+    await open();
+    expect($('driveExportLink').getAttribute('href')).toBe('https://drive.google.com/drive/folders/mine');
+    initial = savedView({ driveExport: false, driveExportFolderId: '' });
+    await open();
+    expect($('driveExportFolder').hidden).toBe(true);
+
+    initial = savedView({ driveExport: true, driveExportJobAvailable: false });
+    await open();
+    expect($('driveExportResult').textContent).toContain('ジョブが用意されていない');
+
+    // フォルダを選ばずに「する」で保存しようとすると、送らずに知らせる。
+    expect($('driveExportTargetName').textContent).toBe('選んでいません');
+    expect($('driveExportClearBtn').hidden).toBe(true);
+    const sent = mocks.send.mock.calls.length;
+    $('driveExport').value = 'on';
+    await click('saveBtn');
+    expect(mocks.send.mock.calls.length).toBe(sent);
+    expect(message()).toContain('フォルダを選んでください');
+
+    // 書き出し先のフォルダを選ぶ（キャンセルなら変えない）、選択を外す。
+    mocks.pick = vi.fn(async () => null);
+    await click('driveExportPickBtn');
+    expect($('driveExportTargetName').textContent).toBe('選んでいません');
+    mocks.pick = vi.fn(async () => ({ id: 'f9', name: '受け箱', mimeType: 'application/vnd.google-apps.folder' }));
+    await click('driveExportPickBtn');
+    expect(mocks.pick).toHaveBeenCalledWith({ title: '書き出し先のフォルダを選択', selectFolder: true });
+    expect($('driveExportTargetName').textContent).toBe('「受け箱」');
+    expect($('driveExportClearBtn').hidden).toBe(false);
+    mocks.send.mockResolvedValueOnce(savedView({ driveExport: true, driveExportTarget: { id: 'f9', name: '受け箱' } }));
+    await click('saveBtn');
+    expect(mocks.send.mock.calls.at(-1)[2].driveExportFolder).toEqual({ id: 'f9', name: '受け箱' });
+    expect($('driveExportTargetName').textContent).toBe('「受け箱」');
+    await click('driveExportClearBtn');
+    expect($('driveExportTargetName').textContent).toBe('選んでいません');
+    expect($('driveExportClearBtn').hidden).toBe(true);
+
+    $('driveExport').value = 'off';
+    mocks.send.mockResolvedValueOnce(savedView({ driveExport: false }));
+    await click('saveBtn');
+    expect(mocks.send.mock.calls.at(-1)[2].driveExport).toBe(false);
+    expect(mocks.send.mock.calls.at(-1)[2].driveExportFolder).toBeNull();
   });
 
   it('ドライランを依頼し、コピーする予定の一覧を出す', async () => {

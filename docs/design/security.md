@@ -17,7 +17,7 @@ Microsoft 365 の予定表（Teams 会議）も、同じ考え方で**確認し�
 
 全利用者共通の設定（雛形フォルダ ID・ファイル名、ポータルの名前とロゴ）は **Firestore** に保存します。人が直接編集できる Drive 上の JSON ファイルと違い、管理ユーザーの誤操作で設定が壊れるリスクがなく、アクセスはランタイム SA の IAM（`roles/datastore.user`）だけで完結します。delegation のスコープも広げません。保存先は環境（チャンネル）ごとに分かれています（[セットアップ](../setup.md#5-共有設定firestore)の「共有設定（Firestore）」参照）。
 
-利用者のパスワードを預かるのはメールの取り込みツールだけで、**Secret Manager** に利用者ごとのシークレットとして置きます。インターネットに面した portal-api は書く・消すだけで読めず、読むのは別のサービスアカウントで動く Cloud Run ジョブだけです。Gmail への代理アクセス（`gmail.insert`・`gmail.metadata`）もそのジョブのサービスアカウントにだけ登録し、portal-api のクライアント ID には足しません（[tools/imap-gmail-archive.md](../tools/imap-gmail-archive.md#imap-のパスワードの保存)）。
+利用者のパスワードを預かるのはメールの取り込みツールだけで、**Secret Manager** に利用者ごとのシークレットとして置きます。インターネットに面した portal-api は書く・消すだけで読めず、読むのは別のサービスアカウントで動く Cloud Run ジョブだけです。Gmail への代理アクセス（`gmail.insert`・`gmail.metadata`）もそのジョブのサービスアカウントにだけ登録し、portal-api のクライアント ID には足しません（[tools/imap-gmail-archive.md](../tools/imap-gmail-archive.md#imap-のパスワードの保存)）。直近のメールを Google ドライブへ書き出すジョブは、さらに別のサービスアカウントで動き、パスワードを読むこと、設定（Firestore）の読み書き、自分の SA の署名（代理のトークンを作るため）と、ドメイン全体の委任の `drive` スコープ（ドメインの全員の Drive を読み書きできる）を持ちます。Gmail のスコープは持たず、portal-api やほかのジョブからはなりすませません（デプロイ用 SA は、この SA をジョブに付けられます）。実際に触れるのは、書き出しを有効にした利用者の書き出し先のフォルダの中で、ジョブがその利用者のために作った印のあるファイルだけです（[tools/imap-gmail-archive.md](../tools/imap-gmail-archive.md#サービスアカウントと権限)）。
 
 ## 外部ユーザー（組織外のアカウント）
 

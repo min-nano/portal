@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import requests
 from google.api_core import exceptions as google_exceptions
+from google.cloud.firestore import DELETE_FIELD
 
 from app import google_drive, settings_store
 from app.mail_archive import gmail, jobs, matching, passwords, store
@@ -476,11 +477,13 @@ class Document:
         current.update(values)
         self._write(current)
 
-    def update(self, values):
+    def update(self, values, option=None):
         if self.client.fail:
             raise RuntimeError("down")
         if self.path not in self.client.docs:
             raise google_exceptions.NotFound("missing")
+        if option is not None and self.client.versions.get(self.path) != option:
+            raise google_exceptions.FailedPrecondition("changed")
         current = dict(self.client.docs[self.path])
         for name, value in values.items():
             target = current
@@ -488,7 +491,10 @@ class Document:
             for parent in parents:
                 target[parent] = dict(target.get(parent) or {})
                 target = target[parent]
-            target[leaf] = value
+            if value is DELETE_FIELD:
+                target.pop(leaf, None)
+            else:
+                target[leaf] = value
         self._write(current)
 
     def create(self, values):
@@ -654,6 +660,122 @@ def test_release_ignores_a_lock_changed_meanwhile(firestore, monkeypatch):
     monkeypatch.setattr(Document, "get", get_then_change)
     store.release("me@example.co.jp", token)
     assert LOCK_DOC in firestore.docs
+
+
+def test_replace_keeping_folders_drops_the_rest_but_keeps_the_jobs_folders(firestore):
+    assert store.replace_keeping_folders("me@example.co.jp", {"removed": True}, create=False) == {}
+    assert USER_DOC not in firestore.docs  # 無ければ作らない
+    folders = {"drive_export_folder_id": "f1", "drive_export_old_folders": [{"id": "f0"}]}
+    store.merge("me@example.co.jp", {"host": "h", "delete": {"approved_cutoff": "d"}, **folders})
+    written = store.replace_keeping_folders("me@example.co.jp", {"removed": True}, create=False)
+    assert written == firestore.docs[USER_DOC] == {"removed": True, **folders}
+    store.delete("me@example.co.jp")
+    assert store.replace_keeping_folders("me@example.co.jp", {"host": "h"}, create=True) == {"host": "h"}
+    assert firestore.docs[USER_DOC] == {"host": "h"}
+
+
+def test_replace_keeping_folders_keeps_a_folder_written_meanwhile(firestore, monkeypatch):
+    """読んだ後に書き出しのジョブがフォルダを書いたら、読み直して、そのフォルダを残す。"""
+    store.merge("me@example.co.jp", {"host": "h"})
+    real_get = Document.get
+    calls = []
+
+    def get_then_job_writes(self):
+        snapshot = real_get(self)
+        if not calls:
+            store.update_existing("me@example.co.jp", {"drive_export_folder_id": "new"})
+        calls.append(1)
+        return snapshot
+
+    monkeypatch.setattr(Document, "get", get_then_job_writes)
+    store.replace_keeping_folders("me@example.co.jp", {"removed": True}, create=False)
+    assert firestore.docs[USER_DOC] == {"removed": True, "drive_export_folder_id": "new"} and len(calls) == 2
+
+
+def test_replace_keeping_folders_retries_a_create_that_raced(firestore, monkeypatch):
+    real_create = Document.create
+
+    def someone_else_first(self, values):
+        monkeypatch.setattr(Document, "create", real_create)
+        real_create(self, {"drive_export_folder_id": "f1"})
+        raise google_exceptions.AlreadyExists("exists")
+
+    monkeypatch.setattr(Document, "create", someone_else_first)
+    store.replace_keeping_folders("me@example.co.jp", {"host": "h"}, create=True)
+    assert firestore.docs[USER_DOC] == {"host": "h", "drive_export_folder_id": "f1"}
+
+
+def test_replace_keeping_folders_gives_up_and_wraps_failures(firestore, monkeypatch):
+    pauses = []
+    monkeypatch.setattr(store.time, "sleep", pauses.append)
+    store.merge("me@example.co.jp", {"host": "h"})
+    real_get = Document.get
+
+    def always_changed(self):
+        snapshot = real_get(self)
+        firestore.versions[USER_DOC] += 1
+        return snapshot
+
+    monkeypatch.setattr(Document, "get", always_changed)
+    with pytest.raises(settings_store.SettingsError, match="同時に") as raised:
+        store.replace_keeping_folders("me@example.co.jp", {"removed": True}, create=False)
+    assert raised.value.status == 409 and pauses == pytest.approx([0.1, 0.2, 0.3, 0.4])
+    monkeypatch.setattr(Document, "get", real_get)
+    firestore.fail = True
+    with pytest.raises(settings_store.SettingsError, match="Firestore"):
+        store.replace_keeping_folders("me@example.co.jp", {"removed": True}, create=False)
+
+
+def test_folder_fields_are_the_ones_the_export_job_writes():
+    from app.mail_archive import drive_export_job
+
+    assert tuple(drive_export_job.folder_fields(None, [])) == store.FOLDER_FIELDS
+
+
+LATER = datetime(2026, 12, 12, 12, tzinfo=UTC)
+
+
+def test_delete_if_removed_waits_for_the_cleanup(firestore):
+    store.delete_if_removed("me@example.co.jp", LATER)  # 無ければ何もしない
+    store.merge("me@example.co.jp", {"host": "h"})
+    store.delete_if_removed("me@example.co.jp", LATER)  # 消していない設定は残す
+    assert USER_DOC in firestore.docs
+    for left in ({"drive_export_folder_id": "f1"}, {"drive_export_old_folders": [{"id": "f0"}]}):
+        store.merge("me@example.co.jp", {"removed": True, "drive_export_folder_id": None, **left})
+        store.delete_if_removed("me@example.co.jp", LATER)  # フォルダが残っていれば、まだ片付けの途中
+        assert USER_DOC in firestore.docs
+    # 消したばかり（removed_before より後に消した）なら、書き出しの途中の実行のために残す。
+    empty = {"removed": True, "drive_export_folder_id": None, "drive_export_old_folders": []}
+    store.merge("me@example.co.jp", {**empty, "removed_at": LATER})
+    store.delete_if_removed("me@example.co.jp", LATER)
+    assert USER_DOC in firestore.docs
+    store.merge("me@example.co.jp", {**empty, "removed_at": LATER - timedelta(seconds=1)})
+    store.delete_if_removed("me@example.co.jp", LATER)
+    assert USER_DOC not in firestore.docs
+    store.merge("me@example.co.jp", empty)  # 時刻の無い印も消す
+    store.delete_if_removed("me@example.co.jp", LATER)
+    assert USER_DOC not in firestore.docs
+
+
+def test_delete_if_removed_keeps_a_document_changed_meanwhile(firestore, monkeypatch):
+    store.merge("me@example.co.jp", {"removed": True})
+    real_get = Document.get
+
+    def get_then_change(self):
+        snapshot = real_get(self)
+        firestore.versions[USER_DOC] += 1
+        return snapshot
+
+    monkeypatch.setattr(Document, "get", get_then_change)
+    store.delete_if_removed("me@example.co.jp", LATER)
+    assert USER_DOC in firestore.docs
+
+
+def test_delete_if_removed_wraps_failures(firestore):
+    store.merge("me@example.co.jp", {"removed": True})
+    firestore.fail = True
+    with pytest.raises(settings_store.SettingsError, match="Firestore"):
+        store.delete_if_removed("me@example.co.jp", LATER)
 
 
 def test_update_existing_writes_nested_fields_only_when_the_document_exists(firestore):

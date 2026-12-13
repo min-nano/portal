@@ -12,7 +12,7 @@ portal-api もジョブも、チャンネルとメールアドレスから同じ
 
   portal-api     作る・版を足す・古い版を破棄する・消す（put_password / delete）。
                  版を読む権限（versions.access）は持たないので、read_password は失敗する
-  2 つのジョブ   版を読むだけ（read_password）
+  ジョブ         版を読むだけ（read_password。コピー・削除のジョブと、書き出しのジョブ。それぞれ別の SA）
 
 Secret Manager のクライアントライブラリは使わず、REST を ADC の資格情報で呼ぶ
 （依存を増やさないため。呼ぶのは 6 つの口だけ）。

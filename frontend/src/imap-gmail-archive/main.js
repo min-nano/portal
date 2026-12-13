@@ -5,6 +5,8 @@
 //     （サーバーは Secret Manager にしまい、以後は自分でも読めない。画面にも返らない）
 //   - ドライラン: コピーする予定を、何も書き込まずに数えるジョブを起動する
 //   - IMAP から削除する: 前回のコピーの分の削除を承認し、削除のジョブを起動する
+//   - Google ドライブへの書き出し: 設定で選ぶだけ（1 日 1 回、別のジョブが書き出す）。結果は前回の結果の欄に出す。
+//     書き出し先のフォルダは Drive をたどるファイル選択（../drive-picker.js）で選べる（既定のフォルダは無く、書き出すときは選ぶ）
 //
 // 実際のコピーと削除はサーバーのジョブが行う。入力の組み立てと結果の言い換えは
 // settings-logic.js。
@@ -14,13 +16,18 @@ import './tool.css';
 import { connectHelpTips } from '../components/index.js';
 import { startPage } from '../page-start.js';
 import { apiGet, apiSendJson } from '../api.js';
+import { pickFile } from '../drive-picker.js';
 import {
   approveState,
   buildPayload,
   describeCopy,
   describeDelete,
+  describeDriveExport,
+  describeDriveTarget,
   describeDryRun,
+  describeIssue,
   describeOldCount,
+  driveFolderUrl,
   dryRunState,
   folderRows,
   initialTrash,
@@ -36,6 +43,7 @@ const KIND_OPTIONS = [
 let view = null; // 最後に受け取った設定（サーバーの _view）
 let available = []; // IMAP のフォルダ（接続を確かめたものか、保存済みのもの）
 let countCutoff = null; // 接続の確認でフォルダの件数を数えた境目（数えていなければ null）
+let driveTarget = null; // 書き出し先に選んだフォルダ {id, name}（選んでいなければ null）。保存で送る
 
 // ドライランを待っている間は、結果を取りに行く（ジョブが書いた結果を、再読み込みせずに出す）。
 // 入力中の欄を消さないよう、取ってきた設定のうちドライランの分だけを入れ替える。
@@ -109,8 +117,7 @@ function renderIssues(listId, boxId, issues) {
   list.textContent = '';
   (issues || []).forEach((issue) => {
     const li = document.createElement('li');
-    const head = `${issue.date} ${issue.folder}「${issue.subject}」`;
-    li.textContent = issue.reason ? `${head}: ${issue.reason}` : head;
+    li.textContent = describeIssue(issue);
     list.appendChild(li);
   });
   $(boxId).hidden = !(issues && issues.length);
@@ -127,6 +134,9 @@ function render(next) {
   $('ageDays').value = view.ageDays;
   $('intervalWeeks').value = String(view.intervalWeeks);
   $('deleteMode').value = view.deleteMode;
+  $('driveExport').value = view.driveExport ? 'on' : 'off';
+  driveTarget = view.driveExportTarget || null;
+  renderDriveTarget();
   available = view.availableFolders;
   countCutoff = null; // 保存済みの一覧には件数が無い
   renderFolders(folderRows(available, view.folders));
@@ -141,6 +151,20 @@ function render(next) {
   renderIssues('copyIssueList', 'copyIssues', view.copy && view.copy.failures);
   $('deleteResult').textContent = describeDelete(view.delete);
   renderIssues('deleteIssueList', 'deleteIssues', view.delete && view.delete.skips);
+  $('driveExportResult').textContent = describeDriveExport(
+    view.driveExportResult,
+    view.driveExport,
+    view.driveExportJobAvailable
+  );
+  // フォルダを選んだら、ジョブがまだそこへ書いていなくても、選んだフォルダを開く。選択を外したあとは、
+  // ジョブが前回書いたフォルダを開く（そこのファイルは 7 日たつまで残る）。
+  const folderUrl = driveFolderUrl(view.driveExportTarget ? view.driveExportTarget.id : view.driveExportFolderId);
+  $('driveExportLink').href = folderUrl || '#';
+  $('driveExportFolder').hidden = !folderUrl;
+  // 書き出しを「する」に戻した直後は、やめていた間の片付けの一覧を出さない（describeDriveExport と同じ）。
+  const exportResult = view.driveExportResult;
+  const stale = view.driveExport && exportResult && exportResult.stopped;
+  renderIssues('driveExportIssueList', 'driveExportIssues', stale ? null : exportResult && exportResult.failures);
   applyApproveState();
 }
 
@@ -230,13 +254,15 @@ async function save() {
     ageDays: $('ageDays').value,
     intervalWeeks: $('intervalWeeks').value,
     deleteMode: $('deleteMode').value,
+    driveExport: $('driveExport').value,
+    driveTarget,
   });
   render(await apiSendJson(`${TOOL_API}/settings`, 'PUT', payload));
   showMessage('保存しました。次のコピーはサーバーのジョブが行います。', 'green');
 }
 
 async function remove() {
-  if (!window.confirm('このツールの設定と、保存したアプリ用パスワードを消します。よろしいですか？')) return;
+  if (!window.confirm('このツールの設定と、保存したアプリ用パスワードを消します。Google ドライブに書き出したファイルは、書き出してから 7 日たつと消えます。よろしいですか？')) return;
   render(await apiSendJson(`${TOOL_API}/settings`, 'DELETE', {}));
   showMessage('設定を消しました。', 'green');
 }
@@ -255,6 +281,25 @@ async function approve() {
   showMessage('削除を承認し、削除のジョブを起動しました。結果はこの画面に出ます。', 'green');
 }
 
+function renderDriveTarget() {
+  $('driveExportTargetName').textContent = describeDriveTarget(driveTarget);
+  $('driveExportClearBtn').hidden = !driveTarget;
+}
+
+async function pickDriveTarget() {
+  const folder = await pickFile({ title: '書き出し先のフォルダを選択', selectFolder: true });
+  if (!folder) return; // キャンセルした
+  driveTarget = { id: folder.id, name: folder.name };
+  renderDriveTarget();
+  showMessage('保存すると、このフォルダに書き出すようになります。');
+}
+
+function clearDriveTarget() {
+  driveTarget = null;
+  renderDriveTarget();
+  showMessage('保存すると、書き出し先のフォルダの選択を外します。書き出すときは、フォルダを選んでください。');
+}
+
 async function dryRun() {
   polls = 0; // 新しい依頼から 30 分
   render(await apiSendJson(`${TOOL_API}/dry-run`, 'POST', {}));
@@ -267,6 +312,8 @@ async function prepare() {
   $('removeBtn').addEventListener('click', () => busy($('removeBtn'), remove));
   $('approveBtn').addEventListener('click', () => busy($('approveBtn'), approve));
   $('dryRunBtn').addEventListener('click', () => busy($('dryRunBtn'), dryRun));
+  $('driveExportPickBtn').addEventListener('click', () => busy($('driveExportPickBtn'), pickDriveTarget));
+  $('driveExportClearBtn').addEventListener('click', clearDriveTarget);
   connectHelpTips();
   render(await apiGet(`${TOOL_API}/settings`));
 }

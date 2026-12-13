@@ -38,6 +38,10 @@ export function initialTrash(available, saved) {
 
 /** PUT /settings の本文。パスワードは入れたときだけ送る。 */
 export function buildPayload(form) {
+  // 既定の書き出し先は無いので、書き出すときはフォルダを選んでもらう（サーバーも同じく断る）。
+  if (form.driveExport === 'on' && !form.driveTarget) {
+    throw new Error('Google ドライブへ書き出すときは、書き出し先のフォルダを選んでください。');
+  }
   const payload = {
     host: form.host.trim(),
     username: form.username.trim(),
@@ -46,6 +50,8 @@ export function buildPayload(form) {
     ageDays: Number(form.ageDays),
     intervalWeeks: Number(form.intervalWeeks),
     deleteMode: form.deleteMode,
+    driveExport: form.driveExport === 'on',
+    driveExportFolder: form.driveTarget ? { id: form.driveTarget.id, name: form.driveTarget.name } : null,
   };
   if (form.password) payload.password = form.password;
   return payload;
@@ -146,4 +152,49 @@ export function dryRunState(view) {
     return { disabled: true, hint: '設定を保存すると、ドライランができます。' };
   }
   return { disabled: false, hint: '' };
+}
+
+/**
+ * Google ドライブへの書き出しの、前回の結果の 1 行。enabled は今の設定（書き出すかどうか）、
+ * available は書き出しのジョブがこの環境に用意されているか。
+ * 書き出しをやめた後は、ジョブが古いファイルだけを消していく（stopped）。
+ */
+export function describeDriveExport(result, enabled, available = true) {
+  // 書き出しを「する」に戻した直後は、やめていた間の片付けの結果が残っている。次の回まではまだ動いていない扱い。
+  if (!result || !result.finished_at || (enabled && result.stopped)) {
+    if (!enabled) return '';
+    return available
+      ? 'Google ドライブへの書き出し: まだ動いていません（1 日 1 回、サーバーのジョブが書き出します）。'
+      : 'Google ドライブへの書き出し: この環境には書き出しのジョブが用意されていないので、動きません（管理者の設定が要ります）。';
+  }
+  const head = `Google ドライブへの書き出し（${formatDateTime(result.finished_at)}）`;
+  if (result.stopped) {
+    const more = (result.failures || []).length ? '片付けられなかったものは下の一覧を見てください。' : '';
+    if (result.error) return `${head}: 古いファイルを消せませんでした（${result.error}）。次の回にやり直します。${more}`;
+    return `${head}: 書き出しをやめたので、古いファイル ${result.deleted} 個を消しました。${more}`;
+  }
+  if (result.error) return `${head}: 失敗しました（${result.error}）。次の回にやり直します。`;
+  const parts = [`${result.since} からのメールを ${result.written} 通書き出し`, `書き出し済み ${result.already} 通`];
+  if (result.failed) parts.push(`失敗 ${result.failed} 件`);
+  if (result.deleted) parts.push(`古いファイル ${result.deleted} 個を削除`);
+  const rest = result.incomplete ? '（時間切れ。残りは次の回に書き出します）' : '';
+  return `${head}: ${parts.join('、')}${rest}`;
+}
+
+/** 失敗・見送りの一覧の 1 行（日付・フォルダ・件名のうち、あるものだけを並べる）。 */
+export function describeIssue(issue) {
+  const place = `${issue.folder || ''}${issue.subject ? `「${issue.subject}」` : ''}`;
+  const head = [issue.date, place].filter(Boolean).join(' ');
+  if (!issue.reason) return head;
+  return head ? `${head}: ${issue.reason}` : issue.reason;
+}
+
+/** 書き出し先のフォルダの欄の表示（選んだフォルダの名前か、まだ選んでいないこと）。 */
+export function describeDriveTarget(target) {
+  return target ? `「${target.name || target.id}」` : '選んでいません';
+}
+
+/** 書き出し先のフォルダを Google ドライブで開く URL（まだ無ければ空）。 */
+export function driveFolderUrl(folderId) {
+  return folderId ? `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}` : '';
 }
