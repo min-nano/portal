@@ -10,6 +10,7 @@ import {
   fillPlaceholders,
   formatMeetingId,
   mailtoUrl,
+  mergeAddresses,
   missingMarkers,
   parsePlaceholder,
   splitAddresses,
@@ -40,6 +41,9 @@ describe('雛形の読み方', () => {
       body: '{{宛名}} 様\nメールの件名：これは本文の行',
       eventSubject: '予定 {{物件名}}',
       eventBody: '{{物件名}}\n{{住所}}\n',
+      to: [],
+      cc: [],
+      notAddresses: [],
     });
   });
 
@@ -49,11 +53,31 @@ describe('雛形の読み方', () => {
       body: '  A\nB',
       eventSubject: '予定',
       eventBody: 'C\n  D',
+      to: [],
+      cc: [],
+      notAddresses: [],
     });
   });
 
+  it('「メールの宛先：」「メールのCC：」の行の残りは、いつも入れるアドレス（後ろの行は読まない）', () => {
+    const text = [
+      'メールの件名：件',
+      'メールの宛先：kensa@example.com',
+      'メモの行 memo@example.com',
+      'メールのＣｃ: archive@example.com、jimu@example.com',
+      'メールの本文：本文',
+    ].join('\n');
+    expect(splitTemplate(text)).toMatchObject({
+      subject: '件',
+      body: '本文',
+      to: ['kensa@example.com'],
+      cc: ['archive@example.com', 'jimu@example.com'],
+    });
+    expect(splitTemplate('メールのcc：a@example.com\nメールのCC：b@example.com').cc).toEqual(['a@example.com']);
+  });
+
   it('書かれていない・空の件名と本文は空（決まった文は入れない）', () => {
-    const empty = { subject: '', body: '', eventSubject: '', eventBody: '' };
+    const empty = { subject: '', body: '', eventSubject: '', eventBody: '', to: [], cc: [], notAddresses: [] };
     expect(splitTemplate('メールの件名：\n予定の件名：\n予定の本文：\n')).toEqual(empty);
     // 区切りの行が無ければ、何も読まない（前の版の「件名：」も区切りではない）。
     expect(splitTemplate('件名：x\n本文')).toEqual(empty);
@@ -68,6 +92,8 @@ describe('区切りの行の確かめ', () => {
     ).toEqual([]);
     expect(missingMarkers('件名：a\nメールの本文:\n予定の本文：')).toEqual(['メールの件名', '予定の件名']);
     expect(missingMarkers(null)).toEqual(['メールの件名', 'メールの本文', '予定の件名', '予定の本文']);
+    // いつも入れる宛先と CC は、書かなくてよい。
+    expect(missingMarkers('メールの宛先：a@example.com')).not.toContain('メールの宛先');
   });
 });
 
@@ -110,6 +136,13 @@ describe('予定の件名と本文', () => {
 
   it('雛形に書かれていなければ空', () => {
     expect(composeEvent('メールの件名：x\nメールの本文：本文', scope({}))).toEqual({ subject: '', body: '' });
+  });
+});
+
+describe('雛形に出てくる名前', () => {
+  it('いつも入れる宛先と CC の行は除く（同じ区切りの 2 つ目からは、ふつうの行）', () => {
+    const text = 'メールの宛先：{{a}}\r\nメールのCC：{{b}}\r\nメールの本文：{{c}}\r\nメールのCC：{{d}}';
+    expect(templateNames(text).map(({ name }) => name)).toEqual(['c', 'd']);
   });
 });
 
@@ -167,7 +200,19 @@ describe('件名と本文', () => {
       'メールの件名：{{物件名}}\nメールの本文：{{宛名}} 様',
       scope({ 物件名: '見本\n二行目', 宛名: '花子' })
     );
-    expect(mail).toEqual({ subject: '見本 二行目', body: '花子 様' });
+    expect(mail).toEqual({ subject: '見本 二行目', body: '花子 様', fixedTo: [], fixedCc: [], notAddresses: [] });
+  });
+
+  it('いつも入れる宛先と CC も返す（{{ }} は置き換えない。アドレスの形でないものは分けて返す）', () => {
+    const mail = composeMail(
+      'メールの宛先：a@example.com b@example.com（控え）\nメールのCC：{{宛先}} o\'brien@example.com',
+      scope({ 宛先: 'x' })
+    );
+    expect(mail).toMatchObject({
+      fixedTo: ['a@example.com'],
+      fixedCc: ["o'brien@example.com"],
+      notAddresses: ['b@example.com（控え）', '{{宛先}}'],
+    });
   });
 });
 
@@ -180,6 +225,14 @@ describe('宛先', () => {
       'd@example.com',
     ]);
     expect(splitAddresses(undefined)).toEqual([]);
+  });
+
+  it('つなぐときは、先に出たものを残して重なりを除く（大文字・小文字の違いは同じとみなす）', () => {
+    expect(mergeAddresses(['a@example.com', 'B@example.com'], ['b@example.com', 'c@example.com'], [])).toEqual([
+      'a@example.com',
+      'B@example.com',
+      'c@example.com',
+    ]);
   });
 });
 
