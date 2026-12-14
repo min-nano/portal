@@ -169,3 +169,10 @@ def run_main(run) -> int:
 def _terminate(signum, frame):
     store.release_all()
     raise SystemExit(128 + signum)
+
+
+def find_trash(mailbox: imap.Mailbox, settings: dict) -> str | None:
+    """IMAP のゴミ箱: 設定で選んだもの、無ければ \\Trash を名乗るフォルダ。見つからなければ None。"""
+    if settings.get("trash_folder"):
+        return settings["trash_folder"]
+    return next((f.name for f in mailbox.folders() if f.special == "\\Trash"), None)

@@ -33,11 +33,9 @@ def _now() -> datetime:
 
 
 def trash_folder(mailbox: imap.Mailbox, settings: dict) -> str:
-    if settings.get("trash_folder"):
-        return settings["trash_folder"]
-    for folder in mailbox.folders():
-        if folder.special == "\\Trash":
-            return folder.name
+    trash = common.find_trash(mailbox, settings)
+    if trash:
+        return trash
     raise imap.ImapError("IMAP のゴミ箱のフォルダが見つからないので、何も移しませんでした。", 409)
 
 

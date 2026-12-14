@@ -2,7 +2,8 @@
 
 起動専用のジョブ（trigger_job）が 1 日 1 回起動する。設定で書き出しを有効にした利用者について:
 
-  1. IMAP の受信トレイと、設定で「送信済み」にしたフォルダを読み取り専用で開き、
+  1. IMAP の受信トレイ・設定で取り込むフォルダにしたもの（送信済み・すべてのメール）・ゴミ箱を
+     読み取り専用で開き、
      drive_export.LOOKBACK_DAYS 日前（その日を含む）から届いたメールを探す
   2. 書き出し先のフォルダ（利用者が画面で選んだもの。選んでいなければ書き出さない）で、
      ジョブがこの利用者のために作ってから RETENTION_DAYS 日たったファイルをゴミ箱へ移す
@@ -37,6 +38,7 @@ TIME_BUDGET_SECONDS = 40 * 60
 REMOVED_GRACE = timedelta(hours=1, minutes=15)  # 時計のずれも見込む
 MAX_DELETE_FAILURES = 3  # 1 つのフォルダで消せなかったら、残りの古いファイルは次の回に（Drive の障害で時間を使い切らない）
 INBOX = {"name": "INBOX", "label": "受信トレイ", "kind": "inbox"}
+TRASH_LABEL = "ゴミ箱"
 
 
 def _now() -> datetime:
@@ -59,10 +61,38 @@ def needs_cleanup(settings: dict) -> bool:
     return bool(not is_enabled(settings) and all_folders(settings))
 
 
-def export_folders(settings: dict) -> list[dict]:
-    """書き出すフォルダ: 受信トレイ（IMAP では名前が INBOX と決まっている）と、送信済みにしたフォルダ。"""
-    sent = [f for f in settings.get("folders", []) if f.get("kind") == "sent" and f.get("name", "").upper() != "INBOX"]
-    return [INBOX, *sent]
+def export_folders(settings: dict, trash: str | None) -> list[dict]:
+    """書き出すフォルダ: 受信トレイ（IMAP では名前が INBOX と決まっている）・送信済み・すべてのメール・ゴミ箱。
+
+    読んでから別のフォルダへ移したメールも文脈に入るよう、アーカイブ（すべてのメール）とゴミ箱も読む。
+    迷惑メール（\\Junk を名乗るフォルダ）は、取り込むフォルダに選ばれていても読まない。
+    同じメールが複数のフォルダにあれば、先に読んだフォルダで 1 回だけ書き出す（drive_export.mail_id）。
+    """
+    junk = {f.get("name") for f in settings.get("available_folders", []) if f.get("special") == "\\Junk"}
+    chosen = [f for f in settings.get("folders", []) if not _is_inbox(f.get("name", "")) and f.get("name") not in junk]
+    chosen.sort(key=lambda f: f.get("kind") != "sent")  # 送信済みを、すべてのメールより先に読む
+    folders = [INBOX, *chosen]
+    if trash and all(not _same_folder(f["name"], trash) for f in folders):
+        folders.append({"name": trash, "label": TRASH_LABEL, "kind": "trash"})
+    return folders
+
+
+def _is_inbox(name: str) -> bool:
+    return name.upper() == "INBOX"  # IMAP で大文字小文字を区別しない名前は INBOX だけ
+
+
+def _same_folder(a: str, b: str) -> bool:
+    return a == b or (_is_inbox(a) and _is_inbox(b))
+
+
+def _find_trash(mailbox, settings: dict, status: dict) -> str | None:
+    """書き出すゴミ箱。フォルダの一覧を読めなければ、ゴミ箱だけを失敗として残し、ほかのフォルダは書き出す。"""
+    try:
+        return common.find_trash(mailbox, settings)
+    except imap.ImapError as e:
+        status["failed"] += 1
+        _note(status, {"folder": TRASH_LABEL, "subject": "", "date": "", "reason": str(e)})
+        return None
 
 
 @dataclass(frozen=True)
@@ -207,7 +237,7 @@ def _export(email, settings, now, deadline, since, status, resolved: list) -> No
     password = passwords.read_password(email)
     mailbox = imap.connect(settings["host"], settings["username"], password)
     try:
-        for folder in export_folders(settings):
+        for folder in export_folders(settings, _find_trash(mailbox, settings, status)):
             if time.monotonic() > deadline:
                 status["incomplete"] = True
                 break
