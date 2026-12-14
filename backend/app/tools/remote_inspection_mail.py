@@ -6,7 +6,8 @@
   - Teams 会議の予定を作る                        … サーバーが Microsoft Graph をアプリの権限で
   - メールの作成画面を開く                        … 画面（mailto: のリンク）
 
-サーバーが持つのは、全員共通の 3 つの設定と、それを読む口と、会議を作って読み直す口。
+サーバーが持つのは、全員共通の 3 つの設定と、それを読む口と、会議を作って読み直す口と、
+入力内容を残した会議（本人の予定表の予定）を一覧する口。
 
   - 案内文の雛形: Drive の Google ドキュメント（「フォルダ + ファイル名」で覚える）。
     文面は社外秘なので、公開リポジトリには置かない。読むのはいつも実行ユーザー
@@ -197,6 +198,8 @@ _DATETIME = "%Y-%m-%dT%H:%M:%S"
 _MAX_SUBJECT = 255
 _MAX_BODY = 10000
 _MAX_EVENT_ID = 512
+# 予定に残す画面の入力内容（JSON の文字）の上限。Outlook の予定の拡張プロパティに入れる。
+_MAX_SAVED = 10000
 
 
 def _event_time(value, name: str) -> datetime:
@@ -231,6 +234,13 @@ async def create_meeting(request: Request, user: User = Depends(require_internal
     if end <= start:
         raise ToolError("終了は開始より後にしてください。")
     transaction_id = str(body.get("transactionId") or "")[:64]
+    saved = body.get("saved")
+    if saved is None:
+        saved = ""
+    if not isinstance(saved, str):
+        raise ToolError("残す入力内容の形が違います。")
+    if len(saved) > _MAX_SAVED:
+        raise ToolError("残す入力内容が大きすぎます。")
     settings = _microsoft_settings()
 
     def run():
@@ -243,6 +253,7 @@ async def create_meeting(request: Request, user: User = Depends(require_internal
             start=start.strftime(_DATETIME),
             end=end.strftime(_DATETIME),
             transaction_id=transaction_id,
+            saved=saved,
         )
 
     return await run_in_threadpool(run)
@@ -267,6 +278,22 @@ async def read_meeting(
     def run():
         token = microsoft_graph.app_token(settings["clientId"], settings["tenant"])
         return microsoft_graph.read_teams_meeting(token, user.email, event_id)
+
+    return await run_in_threadpool(run)
+
+
+@router.get("/meetings")
+async def list_meetings(user: User = Depends(require_internal_user)):
+    """このツールで作り、入力内容を残した、これからの会議（本人の予定表のもの）。
+
+    前日に画面を開き直し、物件の情報と会議の情報を戻してメールを作るため。
+    """
+    settings = _microsoft_settings()
+
+    def run():
+        token = microsoft_graph.app_token(settings["clientId"], settings["tenant"])
+        meetings, more = microsoft_graph.list_saved_meetings(token, user.email)
+        return {"meetings": meetings, "more": more}
 
     return await run_in_threadpool(run)
 

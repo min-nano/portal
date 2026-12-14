@@ -73,9 +73,18 @@
       <button type="button" class="secondary" id="pageBtn" disabled>保存したページを選ぶ</button>
       <span class="help">
         <button type="button" class="help-btn" aria-label="保存したページの説明" aria-expanded="false" aria-controls="helpPage">?</button>
-        <span class="help-body" id="helpPage">委託元のシステムの、物件と検査の情報が載った画面を、ブラウザの「ページを保存」で保存したファイルを選びます。Safari（Mac・iPhone・iPad）は「Web アーカイブ」、Chrome・Edge は「ウェブページ、1 つのファイル」か「ウェブページ、HTML のみ」で保存してください。ファイルはこの端末の中で読むだけで、どこにも送りません。</span>
+        <span class="help-body" id="helpPage">委託元のシステムの、物件と検査の情報が載った画面を、ブラウザの「ページを保存」で保存したファイルを選びます。Safari（Mac・iPhone・iPad）は「Web アーカイブ」、Chrome・Edge は「ウェブページ、1 つのファイル」か「ウェブページ、HTML のみ」で保存してください。ファイルはこの端末の中で読むだけで、どこにも送りません（読んだ値は、Teams 会議を作るときにあなたの予定表の予定に残ります）。</span>
       </span>
       <span id="pageName" class="hint"></span>
+    </div>
+    <!-- このツールで作った会議には入力内容が残っている。前日に開き直してメールを作るときに戻す（main.js）。 -->
+    <div class="page-reading help-host">
+      <button type="button" class="secondary" id="savedBtn" disabled>登録した会議から開く</button>
+      <select id="savedSelect" aria-label="登録した会議" hidden></select>
+      <span class="help">
+        <button type="button" class="help-btn" aria-label="登録した会議の説明" aria-expanded="false" aria-controls="helpSaved">?</button>
+        <span class="help-body" id="helpSaved">このツールで Teams 会議を作ると、そのときの物件の情報や入力した値が、あなたの予定表の予定に残ります（Outlook の画面には出ません）。今日から先の会議を選ぶと、物件の情報と会議のリンク・会議 ID・パスコードを戻すので、前日に開き直して案内メールを作れます。会議の日時は、Outlook の予定の日時を使います。</span>
+      </span>
     </div>
     <p id="readerStatus" class="hint"></p>
     <input type="file" id="pageInput" accept=".webarchive,.mhtml,.mht,.html,.htm" hidden>
