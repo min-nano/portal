@@ -167,7 +167,7 @@ frontend/                     # Firebase Hosting に載せる SPA (Vite)
   src/structural-cert-formatter/  # 構造計算安全証明書のフォーム・編集画面
   src/timber-panel-shear-calculator/  # 大壁と面材（釘配列）の入力・結果表示・釘配列図
   src/wall-quantity-calculator/   # 必要壁量 表計算ツールの入力フォームと出力結果
-  src/remote-inspection-mail/ # リモート検査の案内メール（ページの読み取りとメールの組み立てはブラウザの中で）
+  src/remote-inspection-mail/ # リモート会議の案内メール（ページの読み取りとメールの組み立てはブラウザの中で）
     saved-page.js             # 保存したページ（Web アーカイブ・MHTML・HTML）から HTML を取り出す
     binary-plist.js           # バイナリのプロパティリスト（Web アーカイブの入れ物）の読み手
     page-reading.js           # 委託元の画面の HTML から、読み取りの設定に従って物件・検査・宛先を拾う
