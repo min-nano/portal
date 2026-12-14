@@ -15,7 +15,8 @@ JSON（件名・差出人・宛先・日付・本文のテキスト）と、添�
     作っていないファイルを消せないことが多いため）。読む範囲は LOOKBACK_DAYS 日で、
     RETENTION_DAYS より短いので、消したメールを書き出し直すことはない
   * 書き出し済みかどうかは、フォルダのファイル名と印で判断する（Firestore に一覧を持たない）。
-    ファイル名の id はフォルダ名と Message-ID から作るので、同じメールは同じ名前になる
+    ファイル名の id は Message-ID と Date から作る（フォルダ名は含めない）ので、同じメールは、
+    ほかのフォルダへ移されても同じ名前になる
 """
 
 import hashlib
@@ -83,14 +84,15 @@ class Exported:
 
 
 def mail_id(folder_name: str, message: imap.Message, validity: int) -> str:
-    """書き出したファイルの名前に入れる id（16 桁）。同じフォルダの同じメールは同じ id になる。
+    """書き出したファイルの名前に入れる id（16 桁）。同じメールは、どのフォルダにあっても同じ id になる。
 
-    Message-ID に Date（の秒）も合わせるので、Message-ID を使い回す送り手の別のメールも別々に書き出す。
-    Message-ID の無いメールは、フォルダの UIDVALIDITY と UID で区別する（UID が振り直されると
-    書き出し直すが、まれで、重複しても失われはしない）。
+    フォルダを含めないので、受信トレイで書き出した後にアーカイブやゴミ箱へ移されたメールを、
+    移った先で書き出し直さない。Message-ID に Date（の秒）も合わせるので、Message-ID を使い回す
+    送り手の別のメールも別々に書き出す。Message-ID の無いメールは、フォルダと UIDVALIDITY・UID で
+    区別する（移されたり UID が振り直されたりすると書き出し直すが、重複しても失われはしない）。
     """
     if message.key is not None:
-        source = f"{folder_name}\0{message.key.message_id}\0{message.key.date}"
+        source = f"{message.key.message_id}\0{message.key.date}"
     else:
         source = f"{folder_name}\0uid:{validity}:{message.uid}"
     return hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]

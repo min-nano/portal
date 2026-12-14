@@ -53,15 +53,16 @@ def plain(text="本文です。", subject="件名", **headers):
 # ---------------------------------------------------------------- 名前
 
 
-def test_mail_id_is_stable_per_folder_and_message():
+def test_mail_id_is_stable_per_message():
     a = drive_export.mail_id("INBOX", mail(1, key(1)), 7)
     assert a == drive_export.mail_id("INBOX", mail(99, key(1)), 8)  # UID が違っても Message-ID が同じなら同じ
-    assert a != drive_export.mail_id("Sent Messages", mail(1, key(1)), 7)
+    assert a == drive_export.mail_id("Archive", mail(5, key(1)), 9)  # アーカイブへ移されても同じ
     assert len(a) == 16 and int(a, 16) >= 0
     # Message-ID を使い回す送り手の、日付の違う別のメールは別の id。
     assert a != drive_export.mail_id("INBOX", mail(2, key(1, Date="Sat, 12 Dec 2026 08:00:00 +0900")), 7)
-    # Message-ID が無ければ UIDVALIDITY と UID で区別する。
+    # Message-ID が無ければフォルダと UIDVALIDITY・UID で区別する。
     assert drive_export.mail_id("INBOX", mail(1), 7) != drive_export.mail_id("INBOX", mail(1), 8)
+    assert drive_export.mail_id("INBOX", mail(1), 7) != drive_export.mail_id("Archive", mail(1), 7)
 
 
 def test_stamp_uses_the_mail_date_in_tokyo_or_the_fallback():
@@ -629,6 +630,12 @@ class FakeMailbox:
         self.fail_raw = set()
         self.opened = []
         self.logged_out = False
+        self.listed = []  # folders() が返すフォルダ（ImapError なら投げる）
+
+    def folders(self):
+        if isinstance(self.listed, Exception):
+            raise self.listed
+        return self.listed
 
     def open(self, name, readonly):
         assert readonly  # 書き出しは読むだけ
@@ -745,14 +752,39 @@ def json_uploads(w):
     return [json.loads(content) for _, name, _, content in w.uploads if name.endswith(".json")]
 
 
-def test_export_folders_are_the_inbox_and_the_sent_folders():
-    assert drive_export_job.export_folders(SETTINGS) == [
+def test_export_folders_are_the_inbox_the_chosen_folders_and_the_trash():
+    archive_first = {"folders": list(reversed(SETTINGS["folders"]))}
+    assert drive_export_job.export_folders(archive_first, "Deleted Messages") == [
         drive_export_job.INBOX,
-        {"name": "Sent Messages", "label": "Sent Messages", "kind": "sent"},
+        {"name": "Sent Messages", "label": "Sent Messages", "kind": "sent"},  # 送信済みを先に
+        {"name": "Archive", "label": "Archive", "kind": "archive"},
+        {"name": "Deleted Messages", "label": "ゴミ箱", "kind": "trash"},
     ]
     inbox_as_sent = {"folders": [{"name": "inbox", "kind": "sent"}]}
-    assert drive_export_job.export_folders(inbox_as_sent) == [drive_export_job.INBOX]  # 2 回読まない
-    assert drive_export_job.export_folders({}) == [drive_export_job.INBOX]
+    assert drive_export_job.export_folders(inbox_as_sent, "Inbox") == [drive_export_job.INBOX]  # 2 回読まない
+    assert drive_export_job.export_folders({}, None) == [drive_export_job.INBOX]
+    # 迷惑メールは、取り込むフォルダに選ばれていても読まない。
+    junk = {
+        "folders": [{"name": "Junk", "label": "Junk", "kind": "archive"}],
+        "available_folders": [{"name": "Junk", "label": "Junk", "special": "\\Junk"}],
+    }
+    assert drive_export_job.export_folders(junk, None) == [drive_export_job.INBOX]
+    # INBOX のほかは大文字小文字を区別する（Trash と TRASH は別のフォルダ）。
+    trash_like = {"folders": [{"name": "Trash", "label": "Trash", "kind": "archive"}]}
+    assert [f["name"] for f in drive_export_job.export_folders(trash_like, "TRASH")] == ["INBOX", "Trash", "TRASH"]
+
+
+def test_the_other_folders_are_written_when_the_trash_cannot_be_found(world):
+    world.mailbox = FakeMailbox({"INBOX": [mail(1, key(1))]})
+    world.mailbox.listed = imap.ImapError("IMAP のフォルダの一覧に失敗しました（NO）。")
+    world.users = {EMAIL: dict(SETTINGS)}
+    assert drive_export_job.run() == 0
+    ((email, update),) = world.updates
+    status = update["drive_export"]
+    assert (status["written"], status["failed"], status["error"]) == (1, 1, None)
+    assert status["failures"] == [
+        {"folder": "ゴミ箱", "subject": "", "date": "", "reason": "IMAP のフォルダの一覧に失敗しました（NO）。"}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -775,24 +807,35 @@ def test_new_mail_is_written_with_its_attachments_last_json(world):
     attached = plain()
     attached.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="図面.pdf")
     world.mailbox = FakeMailbox(
-        {"INBOX": [mail(1, key(1), flags=()), mail(2, key(2))], "Sent Messages": [mail(3, key(3))]}
+        {
+            "INBOX": [mail(1, key(1), flags=()), mail(2, key(2))],
+            "Sent Messages": [mail(3, key(3))],
+            "Archive": [mail(4, key(4)), mail(5, key(2))],  # 5 は 2 と同じメール（移す途中など）
+            "Deleted Messages": [mail(6, key(6))],
+            "Junk": [mail(7, key(7))],
+        }
     )
+    world.mailbox.listed = [
+        imap.Folder("Deleted Messages", "Deleted Messages", "\\Trash"),
+        imap.Folder("Junk", "Junk", "\\Junk"),
+    ]
     world.mailbox.raws[1] = attached.as_bytes()
-    world.users = {EMAIL: dict(SETTINGS)}
+    world.users = {EMAIL: dict(SETTINGS)}  # ゴミ箱を選んでいなければ \\Trash を名乗るフォルダ
     assert drive_export_job.run() == 0
     names = [name for _, name, _, _ in world.uploads]
     one = drive_export.mail_id("INBOX", mail(1, key(1)), 7)
     assert names[:2] == [f"20261211-0930_{one}_01_図面.pdf", f"20261211-0930_{one}.json"]  # 添付が先、JSON が後
-    assert len(names) == 4 and all(folder == "f1" for folder, *_ in world.uploads)
+    assert len(names) == 6 and all(folder == "f1" for folder, *_ in world.uploads)
     docs = json_uploads(world)
-    assert [d["folder"] for d in docs] == ["受信トレイ", "受信トレイ", "Sent Messages"]
+    assert [d["folder"] for d in docs] == ["受信トレイ", "受信トレイ", "Sent Messages", "Archive", "ゴミ箱"]
     assert docs[0]["unread"] is True and docs[0]["attachments"][0]["file"].endswith("図面.pdf")
     assert world.mailbox.since == date(2026, 12, 10)  # 3 日前（その日を含む）から
-    assert world.mailbox.opened == ["INBOX", "Sent Messages"] and world.mailbox.logged_out
+    # 迷惑メールは読まない。
+    assert world.mailbox.opened == ["INBOX", "Sent Messages", "Archive", "Deleted Messages"] and world.mailbox.logged_out
     ((email, update),) = world.updates
     status = update["drive_export"]
     assert update["drive_export_folder_id"] == "f1" and world.checked == ["f1"]
-    assert (status["written"], status["already"], status["failed"], status["deleted"]) == (3, 0, 0, 0)
+    assert (status["written"], status["already"], status["failed"], status["deleted"]) == (5, 1, 0, 0)
     assert status["since"] == "2026-12-10" and status["error"] is None and status["incomplete"] is False
     assert status["finished_at"] == NOW
 
