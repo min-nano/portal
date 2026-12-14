@@ -23,6 +23,7 @@ import {
   composeMail,
   formatMeetingId,
   mailtoUrl,
+  mergeAddresses,
   missingMarkers,
   splitAddresses,
   templateNames,
@@ -515,6 +516,16 @@ function showSubject(text) {
   if (el.scrollHeight) el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
 }
 
+/** 雛形に書かれた、いつも入れる宛先と CC を、欄の下に出す（無ければ空にして隠す）。 */
+function showFixedRecipients(to, cc) {
+  const parts = [];
+  if (to.length) parts.push(`宛先に ${to.join(', ')}`);
+  if (cc.length) parts.push(`CC に ${cc.join(', ')}`);
+  $('fixedRecipients').textContent = parts.length
+    ? `雛形の「メールの宛先：」「メールのCC：」から、${parts.join('、')} を足します。`
+    : '';
+}
+
 /** 入力が変わるたびに、件名・本文・リンクを作り直す。 */
 function updateMail() {
   const event = eventContent();
@@ -525,6 +536,7 @@ function updateMail() {
   const link = $('mailLink');
   const note = $('mailNote');
   if (state.templateText === null) {
+    showFixedRecipients([], []);
     showSubject('');
     $('body').value = '';
     link.removeAttribute('href');
@@ -536,7 +548,24 @@ function updateMail() {
   const mail = composeMail(state.templateText, resolve);
   showSubject(mail.subject);
   $('body').value = mail.body;
-  const url = mailtoUrl({ ...recipientsOf(state.values, state.overrides), ...mail });
+  // 雛形の「メールの宛先：」「メールのCC：」のアドレスは、欄のアドレスの後ろに足す。
+  // 雛形のアドレスと欄のアドレスで、同じ人が宛先と CC の両方に入らないようにする。
+  const { to, cc } = recipientsOf(state.values, state.overrides);
+  const lower = (list) => new Set(list.map((a) => a.toLowerCase()));
+  const allTo = mergeAddresses(to, mail.fixedTo);
+  const inTo = lower(allTo);
+  const fixedTo = lower(mail.fixedTo);
+  const allCc = mergeAddresses(
+    cc.filter((a) => !fixedTo.has(a.toLowerCase())),
+    mail.fixedCc.filter((a) => !inTo.has(a.toLowerCase()))
+  );
+  const url = mailtoUrl({ to: allTo, cc: allCc, subject: mail.subject, body: mail.body });
+  // 欄の下には、雛形から実際に足したものだけを出す。
+  const [inField, inFieldCc] = [lower(to), lower(cc)];
+  showFixedRecipients(
+    allTo.filter((a) => !inField.has(a.toLowerCase())),
+    allCc.filter((a) => !inFieldCc.has(a.toLowerCase()))
+  );
   link.href = url;
   link.setAttribute('aria-disabled', 'false');
   $('copyBtn').disabled = false;
@@ -544,6 +573,12 @@ function updateMail() {
   const notes = [];
   if (!mail.subject) notes.push('件名が空です（雛形の「メールの件名：」）。');
   if (!mail.body) notes.push('本文が空です（雛形の「メールの本文：」）。');
+  if (mail.notAddresses.length) {
+    notes.push(
+      `雛形の「メールの宛先：」「メールのCC：」で始まる行の「${mail.notAddresses.join('」「')}」は、` +
+        'メールアドレスの形でないので入れません（この 2 つで始まる行は、宛先を書く区切りの行として読みます）。'
+    );
+  }
   if (!$('joinUrl').value.trim()) notes.push('Teams 会議のリンクがまだ入っていません。');
   if (url.length > LONG_MAILTO) {
     notes.push(

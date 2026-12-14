@@ -13,10 +13,16 @@
 //   {{物件ID}} {{物件名}}
 //   …
 //
+//   メールの宛先：kensa@example.co.jp
+//   メールのCC：archive@example.co.jp, jimu@example.co.jp
+//
 //   - 「〇〇の件名：」の行の残りが件名、「〇〇の本文：」の行（の残り）から次の区切りの行
-//     （この 4 つのどれか）の手前までが本文。メール（メールの〜）と Teams 会議の予定
+//     （上の例の 6 つのどれか）の手前までが本文。メール（メールの〜）と Teams 会議の予定
 //     （予定の〜）の 2 組。最初の区切りの行より前は読まない（メモに使える）
 //   - 書かれていない件名・本文は空（決まった文は入れない。画面が知らせる）
+//   - 「メールの宛先：」「メールのCC：」の行（どちらも書かなくてよい）の残りは、どのメールにも
+//     いつも入れるアドレス。画面の宛先・CC の欄のアドレスの後ろに足す（{{ }} は置き換えない。
+//     アドレスの形でないものは入れずに、画面が知らせる）
 //   - {{名前}} / {{名前.項目}} を値に置き換える。名前は読み取りの設定の名前（variables.js）と、
 //     雛形にだけ出てくる名前（画面で手で入れる）
 //   - 日時は {{会議開始日時：M/D(曜) H:mm〜}} のように形を指定できる（value-types.js）
@@ -25,13 +31,21 @@
 
 import { displayValue, formatDateTime, splitDateTime } from './value-types.js';
 
-// 区切りの行（[読み取った結果での名前, 形, 行の見出し]）。
+// 区切りの行（[読み取った結果での名前, 形, 行の見出し]）。無ければ知らせる 4 つ。
 const MARKERS = [
   ['mailSubject', /^\s*メールの件名\s*[:：]\s*(.*)$/, 'メールの件名'],
   ['mailBody', /^\s*メールの本文\s*[:：]\s*(.*)$/, 'メールの本文'],
   ['eventSubject', /^\s*予定の件名\s*[:：]\s*(.*)$/, '予定の件名'],
   ['eventBody', /^\s*予定の本文\s*[:：]\s*(.*)$/, '予定の本文'],
 ];
+// 書かなくてよい区切りの行（いつも入れる宛先と CC）。CC は大文字・小文字・全角を問わない。
+const OPTIONAL_MARKERS = [
+  ['mailTo', /^\s*メールの宛先\s*[:：]\s*(.*)$/],
+  ['mailCc', /^\s*メールの[CcＣｃ][CcＣｃ]\s*[:：]\s*(.*)$/],
+];
+// いつも入れるアドレスの形（雛形の書き間違いやメモを、宛先に入れないため）。
+// { } は入れない（置き換わらない {{名前}} をアドレスとみなさないため）。
+const ADDRESS = /^[\w.!#$%&'*+/=?^`|~-]+@[\w-]+(?:\.[\w-]+)+$/;
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
 /**
@@ -44,10 +58,24 @@ export function parsePlaceholder(inner) {
   return { name: name.trim(), item: rest.length ? rest.join('.').trim() : null, format: match[2] ?? null };
 }
 
-/** 雛形に出てくる名前（出てくる順・重複なし）と、形を付けて使われているか。 */
+/**
+ * 雛形に出てくる名前（出てくる順・重複なし）と、形を付けて使われているか。
+ * いつも入れる宛先と CC の行（{{ }} を置き換えない）は除く。
+ */
 export function templateNames(text) {
   const names = new Map();
-  for (const match of String(text || '').matchAll(PLACEHOLDER)) {
+  const seenMarkers = new Set();
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .filter((line) => {
+      const kind = marker(line)?.kind;
+      if (kind !== 'mailTo' && kind !== 'mailCc') return true;
+      // 同じ区切りの 2 つ目からは、ふつうの行（splitTemplate と同じ）。
+      if (seenMarkers.has(kind)) return true;
+      seenMarkers.add(kind);
+      return false;
+    });
+  for (const match of lines.join('\n').matchAll(PLACEHOLDER)) {
     const { name, item, format } = parsePlaceholder(match[1]);
     const seen = names.get(name) || { name, items: [], formatted: false };
     if (item && !seen.items.includes(item)) seen.items.push(item);
@@ -79,7 +107,7 @@ export function fillPlaceholders(text, resolve) {
 }
 
 function marker(line) {
-  for (const [kind, pattern] of MARKERS) {
+  for (const [kind, pattern] of [...MARKERS, ...OPTIONAL_MARKERS]) {
     const match = pattern.exec(line);
     if (match) return { kind, rest: match[1] };
   }
@@ -93,8 +121,8 @@ const tidyBody = (part) => [part.rest, ...part.lines].join('\n').replace(/^\n+/,
 const trimLineEnd = (text) => (text.trim() ? text.replace(/[^\S\n]+$/, '') : '');
 
 /**
- * 雛形のテキストを、メールの件名と本文、予定の件名と本文に分ける。
- * 書かれていないものは空。
+ * 雛形のテキストを、メールの件名と本文、予定の件名と本文、いつも入れる宛先と CC に分ける。
+ * 書かれていないものは空。宛先と CC の行にあった、アドレスの形でないものは notAddresses。
  *
  * Drive がテキストに書き出したものは先頭に BOM が付き、改行が CRLF なので
  * 揃えてから読む。
@@ -117,7 +145,7 @@ export function splitTemplate(text) {
       parts[current].lines.push(line);
     }
   });
-  const { mailSubject, mailBody, eventSubject, eventBody } = parts;
+  const { mailSubject, mailBody, eventSubject, eventBody, mailTo, mailCc } = parts;
 
   return {
     subject: mailSubject ? mailSubject.rest.trim() : '',
@@ -128,6 +156,12 @@ export function splitTemplate(text) {
     eventBody: eventBody
       ? trimLineEnd([eventBody.rest, ...eventBody.lines].join('\n').trimStart())
       : '',
+    // 宛先と CC は、件名と同じく区切りの行の残りだけ（後ろの行はメモに使える）。
+    to: splitAddresses(mailTo?.rest).filter((a) => ADDRESS.test(a)),
+    cc: splitAddresses(mailCc?.rest).filter((a) => ADDRESS.test(a)),
+    notAddresses: [mailTo, mailCc].flatMap((part) =>
+      splitAddresses(part?.rest).filter((a) => !ADDRESS.test(a))
+    ),
   };
 }
 
@@ -139,10 +173,17 @@ export function missingMarkers(text) {
   );
 }
 
-/** 雛形と値から、件名と本文を作る。 */
+/**
+ * 雛形と値から、件名と本文を作る。fixedTo・fixedCc は、雛形に書かれた、
+ * いつも入れる宛先と CC（無ければ空の配列）。notAddresses は、その行にあった
+ * アドレスの形でないもの（入れない）。
+ */
 export function composeMail(templateText, resolve) {
-  const { subject, body } = splitTemplate(templateText);
+  const { subject, body, to, cc, notAddresses } = splitTemplate(templateText);
   return {
+    fixedTo: to,
+    fixedCc: cc,
+    notAddresses,
     // 件名は 1 行（改行が入るとメールの作成画面で切れる）。
     subject: fillPlaceholders(subject, resolve).replace(/\s*\n\s*/g, ' ').trim(),
     body: fillPlaceholders(body, resolve),
@@ -188,6 +229,17 @@ export function splitAddresses(text) {
     .split(/[\s,，、;；]+/)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+/** アドレスの並びをつなぐ（先に出たものを残し、大文字・小文字だけの違いは同じとみなす）。 */
+export function mergeAddresses(...lists) {
+  const seen = new Set();
+  return lists.flat().filter((address) => {
+    const key = address.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /**

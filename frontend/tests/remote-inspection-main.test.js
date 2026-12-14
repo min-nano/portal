@@ -138,6 +138,47 @@ describe('準備', () => {
     expect($('copyBtn').disabled).toBe(false);
   });
 
+  it('雛形の「メールの宛先：」「メールのCC：」のアドレスを、欄のアドレスの後ろに足し、欄の下に出す', async () => {
+    expect($('fixedRecipients').textContent).toBe('');
+    answers['/template/text'].text = `${TEMPLATE}\nメールの宛先：kensa@example.com\nメールのCC：archive@example.com, Hanako@example.com`;
+    await open();
+    expect($('fixedRecipients').textContent).toBe(
+      '雛形の「メールの宛先：」「メールのCC：」から、宛先に kensa@example.com、CC に archive@example.com, Hanako@example.com を足します。'
+    );
+    expect($('mailLink').getAttribute('href')).toMatch(
+      /^mailto:kensa@example\.com\?cc=archive@example\.com,Hanako@example\.com&subject=/
+    );
+    await choosePage(FIXTURE);
+    // 宛先・CC の欄には足さない（{{宛先}} や手で直す値は、委託元のアドレスだけ）。
+    expect($('to').value).toBe('hanako@example.com');
+    expect($('mailLink').getAttribute('href')).toMatch(
+      /^mailto:hanako@example\.com,kensa@example\.com\?cc=first@example\.com,HANAKO@example\.com,tenth@example\.com,archive@example\.com&subject=/
+    );
+    // 欄にあるものは、足したものとして出さない。
+    expect($('fixedRecipients').textContent).toBe(
+      '雛形の「メールの宛先：」「メールのCC：」から、宛先に kensa@example.com、CC に archive@example.com を足します。'
+    );
+    // 同じ人を宛先と CC の両方に入れない（雛形の CC が宛先の欄にある・雛形の宛先が CC の欄にある）。
+    edit($('to'), 'archive@example.com');
+    edit($('cc'), 'KENSA@example.com, c@example.com');
+    expect($('mailLink').getAttribute('href')).toMatch(
+      /^mailto:archive@example\.com,kensa@example\.com\?cc=c@example\.com,Hanako@example\.com&subject=/
+    );
+    expect($('fixedRecipients').textContent).toBe(
+      '雛形の「メールの宛先：」「メールのCC：」から、宛先に kensa@example.com、CC に Hanako@example.com を足します。'
+    );
+    // CC だけのときは CC だけを出す。アドレスの形でないものは入れずに知らせる。
+    answers['/template/text'].text = `${TEMPLATE}\nメールのCC：archive@example.com {{CC}}`;
+    await open();
+    expect($('fixedRecipients').textContent).toContain('から、CC に archive@example.com を足します。');
+    expect($('mailLink').getAttribute('href')).toMatch(/^mailto:\?cc=archive@example\.com&subject=/);
+    expect($('mailNote').textContent).toContain('「{{CC}}」は、メールアドレスの形でないので入れません');
+    // 雛形が無くなったら消す。
+    answers['/template'] = { configured: false, fileName: '' };
+    await open();
+    expect($('fixedRecipients').textContent).toBe('');
+  });
+
   it('Microsoft の設定があれば、会議を作れる', () => {
     expect($('msName').textContent).toBe('設定済み');
     expect($('teamsBtn').disabled).toBe(false);
