@@ -1,4 +1,4 @@
-"""リモート検査 案内メール作成ツールの API（/api/tools/remote-inspection-mail/**）。
+"""リモート会議 案内メール作成ツールの API（/api/tools/remote-inspection-mail/**）。
 
 このツールの仕事のほとんどは画面（ブラウザ）の中で行う。
 
@@ -273,6 +273,6 @@ async def read_meeting(
 
 TOOL = Tool(
     id=TOOL_ID,
-    name="リモート検査 案内メール作成ツール",
+    name="リモート会議 案内メール作成ツール",
     router=router,
 )

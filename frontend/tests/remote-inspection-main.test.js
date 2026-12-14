@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// リモート検査 案内メール作成ツールの画面（remote-inspection-mail/main.js）。
+// リモート会議 案内メール作成ツールの画面（remote-inspection-mail/main.js）。
 //
 // API（Teams 会議を作るバックエンドを含む）・Drive のファイル選択は偽物に差し替え、
 // 「保存したページを読む → Teams 会議を作る → メールの作成画面のリンク」の
