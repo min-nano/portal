@@ -448,43 +448,50 @@ def test_render_reads_only_the_serif_font_folder():
 
 def test_render_reuses_one_compiler_with_fresh_inputs():
     first = structural_cert.render_pdf(sample_data(fields={"building_name": "一つ目邸"}), SAMPLE_CERTIFIER)
-    compiler = structural_cert._COMPILER
+    compiler = structural_cert._compiler()
     second = structural_cert.render_pdf(sample_data(fields={"building_name": "二つ目邸"}), SAMPLE_CERTIFIER)
 
     # 同じコンパイラを使い回しても、入力は呼ぶたびのものが刷られる。
-    assert structural_cert._COMPILER is compiler
+    assert structural_cert._compiler() is compiler
     assert any(t.startswith("一つ目邸") for t in texts_of(first))
     assert any(t.startswith("二つ目邸") for t in texts_of(second))
     assert not any(t.startswith("一つ目邸") for t in texts_of(second))
 
 
+class _StubCompiler:
+    def __init__(self, error):
+        self.error = error
+
+    def compile(self, **_kwargs):
+        raise self.error
+
+
+def _install_compiler(monkeypatch, compiler):
+    """次に作られるコンパイラを compiler にする（使い回しの分は捨てる）。"""
+    structural_cert._compiler.cache_clear()
+    monkeypatch.setattr(structural_cert.typst, "Compiler", lambda *a, **k: compiler)
+
+
 def test_render_rebuilds_the_compiler_after_an_unexpected_failure(monkeypatch):
-    structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER)
-
-    class Broken:
-        def compile(self, **_kwargs):
-            raise RuntimeError("壊れたコンパイラ")
-
-    monkeypatch.setattr(structural_cert, "_COMPILER", Broken())
+    broken = _StubCompiler(RuntimeError("壊れたコンパイラ"))
+    _install_compiler(monkeypatch, broken)
     with pytest.raises(RuntimeError):
         structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER)
+    monkeypatch.undo()
 
     # 壊れたものは捨て、次は作り直して組める。
-    assert structural_cert._COMPILER is None
+    assert structural_cert._compiler() is not broken
     assert structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER).startswith(b"%PDF-")
 
 
 def test_render_keeps_the_compiler_after_a_template_error(monkeypatch):
-    class Failing:
-        def compile(self, **_kwargs):
-            raise typst.TypstError("雛形の誤り", "")
-
-    failing = Failing()
-    monkeypatch.setattr(structural_cert, "_COMPILER", failing)
+    failing = _StubCompiler(typst.TypstError("雛形の誤り", ""))
+    _install_compiler(monkeypatch, failing)
     with pytest.raises(typst.TypstError):
         structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER)
 
-    assert structural_cert._COMPILER is failing
+    assert structural_cert._compiler() is failing
+    structural_cert._compiler.cache_clear()
 
 
 def test_render_circles_only_the_selected_numbers(rendered):

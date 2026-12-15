@@ -21,6 +21,7 @@ structural_cert_mapping.json に切り出してある（画面のフォームも
 そこを読む）。
 """
 
+import functools
 import json
 import os
 import re
@@ -45,8 +46,8 @@ _TEMPLATE_PATH = os.path.join(_APP_DIR, "templates", "structural-cert", "certifi
 _FONTS_DIR = os.path.join(_APP_DIR, "fonts", "serif")
 
 # Typst のコンパイラはプロセスに 1 つ作って使い回す（フォントの読み込みと解析を
-# 1 回で済ませる）。1 つのコンパイラを同時に使わないよう、組版は鍵の中で行う。
-_COMPILER = None
+# 1 回で済ませる。_compiler()）。1 つのコンパイラを同時に使わないよう、組版は
+# 鍵の中で行う。
 _COMPILER_LOCK = threading.Lock()
 
 DEFAULT_FILE_NAME = "構造計算安全証明書.pdf"
@@ -376,6 +377,17 @@ def require_certifier(settings: dict) -> dict:
 # --- 組版（Typst） ------------------------------------------------------------
 
 
+@functools.cache
+def _compiler() -> typst.Compiler:
+    """証明書の雛形を組むコンパイラ（プロセスに 1 つ）。"""
+    return typst.Compiler(
+        _TEMPLATE_PATH,
+        root=_APP_DIR,
+        font_paths=[_FONTS_DIR],
+        ignore_system_fonts=True,
+    )
+
+
 def render_pdf(data: dict, certifier: dict) -> bytes:
     """フォーム入力と証明者から、証明書の PDF を組版する（文書情報は付けない）。
 
@@ -387,17 +399,10 @@ def render_pdf(data: dict, certifier: dict) -> bytes:
         "choices": data["choices"],
         "certifier": certifier,
     }
-    global _COMPILER
     with _COMPILER_LOCK:
-        if _COMPILER is None:
-            _COMPILER = typst.Compiler(
-                _TEMPLATE_PATH,
-                root=_APP_DIR,
-                font_paths=[_FONTS_DIR],
-                ignore_system_fonts=True,
-            )
+        compiler = _compiler()
         try:
-            pdf_bytes = _COMPILER.compile(
+            pdf_bytes = compiler.compile(
                 sys_inputs={"data": json.dumps(payload, ensure_ascii=False)}
             )
         except typst.TypstError:
@@ -405,7 +410,7 @@ def render_pdf(data: dict, certifier: dict) -> bytes:
         except BaseException:
             # 雛形の誤り（TypstError）以外の失敗では、コンパイラが壊れているかも
             # しれないので捨て、次の組版で作り直す。
-            _COMPILER = None
+            _compiler.cache_clear()
             raise
     # 証明書は 1 枚の書式。自由に書く欄は雛形の側で字を小さくして収めるが、
     # それでも収まらない長さだと枠ごと 2 枚目へ割れてしまうので、保存しない。
