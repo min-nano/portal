@@ -27,22 +27,14 @@
 // 欄からはみ出す。長い綴り（ASCII の ! から ~ の並び）は、どの文字の間でも折り返せる
 // ようにする（幅ゼロの空白 U+200B を挟む。見た目は変わらない）。挟んだ空白は PDF の
 // 文字にも残るので、本文から読み戻すとき（pdf_tools）は空白として捨てる。
-// 挟み始める長さは欄の幅で変える。いちばん狭い欄（階数など）には 11 文字までしか
-// 収まらないので 12 文字から。広い欄（所在地・電話・認定番号など）は 25 文字からにして、
-// 電話番号や認定番号のような普通の値には挟まない（PDF から写した文字が元の値と一致する）。
-#let breakable(value, from: 25) = value.replace(
-  regex("[!-~]{" + str(from) + ",}"),
+// 25 文字からにして、電話番号や認定番号のような普通の値には挟まない（PDF から写した
+// 文字が元の値と一致する）。それより短い綴りでも欄に収まらないときは、下の
+// unit-cell() がその欄の幅を測って折り返せるようにする。
+#let breakable(value) = value.replace(
+  regex("[!-~]{25,}"),
   m => m.text.clusters().join(sym.zws),
 )
-// 狭い欄（数値と単位を並べる欄）。
-#let narrow-fields = (
-  "era_year", "month", "day", "building_area", "total_floor_area", "max_height",
-  "eaves_height", "floors_above", "floors_below", "structure", "structure_part",
-)
-#let field(key) = breakable(
-  fields.at(key, default: ""),
-  from: if key in narrow-fields { 12 } else { 25 },
-)
+#let field(key) = breakable(fields.at(key, default: ""))
 #let cert(key) = breakable(certifier.at(key, default: ""))
 
 // --- 体裁 --------------------------------------------------------------------
@@ -132,6 +124,18 @@
 // 値と単位（「… 階」「… 造」など）。値が空なら、手で書き込めるよう単位の前を空けておく。
 #let with-unit(value, unit) = if value == "" { [#h(4em)#unit] } else { [#value #unit] }
 
+// 値と単位を表の中の 1 マスに刷る。値がそのマスの幅に収まらないときだけ、欧文の
+// 文字の間でも折り返せるようにする（地上の階数のマスは狭く、短い綴りでも
+// 隣の「地下」へはみ出しうるため。収まる値には何も挟まないので、写した文字は
+// 元の値と一致する）。
+#let unit-cell(key, unit) = layout(size => {
+  let value = field(key)
+  let plain = with-unit(value, unit)
+  if measure(plain).width <= size.width { plain } else {
+    with-unit(value.clusters().join(sym.zws), unit)
+  }
+})
+
 #let label-cell(body) = table.cell(body)
 
 // 自由に書く欄（所在地・名称及び用途・備考）は、長く書かれても証明書が 1 枚に
@@ -201,27 +205,27 @@
       inset: cell-inset,
       [建築物の所在地], fitted(field("building_address"), lines: 2),
       [建築物の名称及び用途], fitted([#field("building_name")#h(1em)#field("building_use")], lines: 2),
-      [建築面積], with-unit(field("building_area"), [m#super[2]]),
-      [延べ面積], with-unit(field("total_floor_area"), [m#super[2]]),
+      [建築面積], unit-cell("building_area", [m#super[2]]),
+      [延べ面積], unit-cell("total_floor_area", [m#super[2]]),
       [高さ],
       grid(
         columns: (21pt, 109.5pt, 1fr),
         row-gutter: row-gap,
-        [１], [最高の高さ], with-unit(field("max_height"), [m]),
-        [２], [最高の軒の高さ], with-unit(field("eaves_height"), [m]),
+        [１], [最高の高さ], unit-cell("max_height", [m]),
+        [２], [最高の軒の高さ], unit-cell("eaves_height", [m]),
       ),
       [階数],
       grid(
         columns: (54.7pt, 75.8pt, 42pt, 1fr),
-        [地上], with-unit(field("floors_above"), [階]),
-        [地下], with-unit(field("floors_below"), [階]),
+        [地上], unit-cell("floors_above", [階]),
+        [地下], unit-cell("floors_below", [階]),
       ),
       [構造],
       grid(
         columns: (130.5pt, 30pt, 1fr),
-        with-unit(field("structure"), [造]),
+        unit-cell("structure", [造]),
         [一部],
-        with-unit(field("structure_part"), [造]),
+        unit-cell("structure_part", [造]),
       ),
       [建築物の区分], numbered-options("building_category"),
       [別添の構造計算書に係る構造計算の種類], numbered-options("calc_type"),

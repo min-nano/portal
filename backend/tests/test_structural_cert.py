@@ -559,24 +559,40 @@ def test_render_refuses_values_too_long_for_one_page():
     assert "1 枚に収まりません" in str(excinfo.value)
 
 
-def test_render_wraps_shorter_runs_in_narrow_cells():
-    # 階数の欄は狭いので、12 文字からは折り返して隣の「地下」へはみ出さない。
-    value = "1(PH1F+RF-2026)"
+@pytest.mark.parametrize("value", ["PH1F+RF+M2W", "1(PH1F+RF-2026)"])
+def test_render_keeps_values_inside_the_narrow_floor_cell(value):
+    # 地上の階数のマスは狭い。短い綴りでも収まらなければ折り返し、隣の「地下」へ
+    # はみ出さない。
     page = page_of(
         structural_cert.render_pdf(
             sample_data(fields={"floors_above": value}), SAMPLE_CERTIFIER
         )
     )
 
-    below = page.line_equal("地下").box
-    floors = [
+    above = page.line_equal("地上")
+    below = page.line_equal("地下")
+    row_top = page.line_equal("階数").box.y1
+    row_bottom = page.line_equal("構造").box.y1
+    assert above is not None and below is not None
+    in_cell = [
         line
         for line in page.lines
-        if line.text.startswith("1(") or line.text.startswith("RF")
-        or "PH" in line.text
+        if above.box.x1 < line.box.x0 < below.box.x0
+        and row_bottom < line.box.y1 <= row_top
     ]
-    assert floors
-    assert all(line.box.x1 <= below.x0 for line in floors)
+    assert "".join(line.text for line in in_cell).startswith(
+        pdf_tools.normalize_text(value)
+    )
+    assert all(line.box.x1 <= below.box.x0 for line in in_cell)
+
+
+def test_render_leaves_values_that_fit_their_cell_untouched():
+    pdf = structural_cert.render_pdf(
+        sample_data(fields={"structure": "RC(WRC)+S(CFT)"}), SAMPLE_CERTIFIER
+    )
+    raw = "".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)
+
+    assert "RC(WRC)+S(CFT)" in raw
 
 
 def test_render_keeps_ordinary_numbers_copyable():
