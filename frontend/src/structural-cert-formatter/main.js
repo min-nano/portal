@@ -46,6 +46,7 @@ import {
   emptyFormData,
   formSignature,
   mergeFormData,
+  tooLongFields,
   validateFormData,
 } from './form-logic.js';
 
@@ -361,6 +362,12 @@ async function save(mode) {
     // 折り畳んだ節の中に入力漏れが隠れないよう、その節を開いてから知らせる。
     revealMissingFields(sectionsRoot());
     showMessage('次の項目を入力してください: ' + missing.join('、'), 'red');
+    return false;
+  }
+
+  const tooLong = tooLongFields(config, data);
+  if (tooLong.length > 0) {
+    showMessage('次の項目が長すぎます: ' + tooLong.join('、'), 'red');
     return false;
   }
 

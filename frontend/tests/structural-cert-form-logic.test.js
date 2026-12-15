@@ -17,6 +17,7 @@ import {
   isoFromDateFields,
   mergeFormData,
   suggestedFileName,
+  tooLongFields,
   validateFormData,
 } from '../src/structural-cert-formatter/form-logic.js';
 
@@ -115,6 +116,29 @@ describe('mergeFormData', () => {
   it('中身が無くても空のフォームデータになる', () => {
     expect(mergeFormData(config, {})).toEqual(emptyFormData(config));
     expect(mergeFormData(config, null)).toEqual(emptyFormData(config));
+  });
+});
+
+describe('tooLongFields', () => {
+  const limited = {
+    ...config,
+    text_fields: [
+      { key: 'remarks', label: '備考', max_length: 3 },
+      { key: 'building_name', label: '建築物の名称' },
+    ],
+  };
+
+  it('上限を超えた欄だけを、上限と一緒に返す', () => {
+    const long = { fields: { remarks: 'あいうえ', building_name: 'x'.repeat(500) }, choices: {} };
+
+    expect(tooLongFields(limited, long)).toEqual(['備考（3 文字まで）']);
+  });
+
+  it('文字（コードポイント）で数え、前後の空白は数えない', () => {
+    // 𠮷 は UTF-16 では 2 単位だが 1 文字。サーバー（Python の len）と同じ数え方。
+    const atLimit = { fields: { remarks: ' 𠮷野家 ' }, choices: {} };
+
+    expect(tooLongFields(limited, atLimit)).toEqual([]);
   });
 });
 

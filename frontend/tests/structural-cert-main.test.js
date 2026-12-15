@@ -79,11 +79,11 @@ const input = (key) => document.querySelector(`#certifierBox [data-certifier="${
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 /** ツールのページを組み立て、main.js を読み込んで準備（prepare）を通す。 */
-async function openTool(certifierStatus) {
+async function openTool(certifierStatus, config = EMPTY_CONFIG) {
   vi.resetModules();
   document.body.innerHTML = markup('page.html') + markup('overlay.html');
   mocks.routes = {
-    [`${API}/config`]: EMPTY_CONFIG,
+    [`${API}/config`]: config,
     [`${API}/certifier`]: certifierStatus,
   };
   await import('../src/components/index.js');
@@ -243,6 +243,26 @@ describe('証明者の設定のダイアログ', () => {
 });
 
 describe('保存', () => {
+  it('上限より長い欄があれば、組版を頼まずに知らせる', async () => {
+    await openTool(
+      { configured: true, certifier: CERTIFIER },
+      {
+        ...EMPTY_CONFIG,
+        text_fields: [{ key: 'remarks', label: '備考', required: false, max_length: 3 }],
+        sections: [{ title: '備考', items: [{ field: 'remarks' }] }],
+      }
+    );
+    // 読み込んだ PDF から入れた値のように、入力欄の上限を通らずに入った長い値。
+    document.querySelector('[data-field="remarks"]').value = 'あいうえ';
+
+    $('submitBtn').click();
+    await flush();
+
+    expect($('message').innerText).toBe('次の項目が長すぎます: 備考（3 文字まで）');
+    expect(mocks.askSaveAs).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it('組版した証明書を保存し、保存したファイルを開いているファイルにする', async () => {
     await openTool({ configured: true, certifier: CERTIFIER });
     mocks.askSaveAs.mockResolvedValue({

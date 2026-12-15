@@ -84,6 +84,14 @@ def test_form_config_covers_every_field_and_choice():
                     assert key in field_keys
 
 
+def test_form_config_gives_every_field_the_length_limit():
+    config = structural_cert.form_config()
+
+    assert {f["max_length"] for f in config["text_fields"]} == {
+        structural_cert.FIELD_MAX_LENGTH
+    }
+
+
 def test_form_config_lists_every_field_in_some_section():
     config = structural_cert.form_config()
     placed = {
@@ -185,6 +193,24 @@ def test_validate_reports_every_missing_item_at_once():
     assert "建築物の名称" in message
     assert "構造" in message
     assert "構造計算の種類" in message
+
+
+def test_validate_refuses_a_field_over_the_length_limit():
+    limit = structural_cert.FIELD_MAX_LENGTH
+    data = sample_data(fields={"remarks": "あ" * (limit + 1), "building_name": "い" * (limit + 1)})
+
+    with pytest.raises(CertificateError) as excinfo:
+        structural_cert.validate(data)
+
+    message = str(excinfo.value)
+    assert f"{limit} 文字まで" in message
+    assert "備考" in message and "建築物の名称" in message
+
+
+def test_validate_allows_a_field_at_the_length_limit():
+    limit = structural_cert.FIELD_MAX_LENGTH
+
+    structural_cert.validate(sample_data(fields={"remarks": "あ" * limit}))
 
 
 def test_validate_requires_the_eaves_height():

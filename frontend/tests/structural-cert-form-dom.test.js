@@ -28,7 +28,7 @@ const config = {
       unit: '',
       hint: '',
     },
-    { key: 'remarks', label: '備考', required: false, unit: '', hint: '' },
+    { key: 'remarks', label: '備考', required: false, unit: '', hint: '', max_length: 200 },
   ],
   choice_groups: [
     {
@@ -169,6 +169,12 @@ describe('buildForm', () => {
       '建築面積 *'
     );
     expect(area.closest('.field').querySelector('.unit').textContent).toBe('m²');
+  });
+
+  it('文字数の上限がある欄は、それより長く入力させない', () => {
+    expect(root.querySelector('#field-remarks').maxLength).toBe(200);
+    // 上限の無い欄は制限しない（既定の -1 のまま）。
+    expect(root.querySelector('#field-building_area').maxLength).toBe(-1);
   });
 
   it('数値だけの欄は数字キーパッドを出す', () => {

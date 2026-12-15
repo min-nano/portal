@@ -269,6 +269,25 @@ def test_create_certificate_refuses_a_half_filled_certifier(client, drive):
     assert resp.status_code == 409
 
 
+def test_create_certificate_refuses_an_over_long_field_before_typesetting(
+    client, drive, monkeypatch
+):
+    drive.configure_certificate()
+
+    def must_not_render(*_args, **_kwargs):
+        raise AssertionError("長すぎる入力を組版してはいけない")
+
+    monkeypatch.setattr(structural_cert, "render_pdf", must_not_render)
+    body = valid_body()
+    body["fields"]["remarks"] = "長" * (structural_cert.FIELD_MAX_LENGTH * 1000)
+
+    resp = client.post(CERTIFICATES_URL, json=body)
+
+    assert resp.status_code == 400
+    assert "備考" in resp.json()["error"]
+    assert drive.created == []
+
+
 def test_create_certificate_requires_a_destination_folder(client, drive, monkeypatch):
     # 新規保存は保存のたびにファイル選択ダイアログでフォルダを選ぶ。選ばずに送られてきたら
     # 保存しようがないので、組版する前に断る。

@@ -71,6 +71,13 @@ def load_mapping() -> dict:
     return _MAPPING
 
 
+# 記入欄 1 つあたりの文字数の上限。組版（Typst）の前に長さを断り、巨大な入力で
+# サーバーが組版に追われないようにするためのもの。どの欄も、字を最小まで縮めて
+# 1 枚に収まる長さはこれより短いので、上限は普通の入力の妨げにならない（上限
+# 未満でも 1 枚に収まらなければ、render_pdf が 400 で断る）。
+FIELD_MAX_LENGTH = 200
+
+
 def form_config() -> dict:
     """フロントエンドがフォームを組み立てるための定義を配信する。
 
@@ -85,6 +92,7 @@ def form_config() -> dict:
                 "hint": f.get("hint", ""),
                 "unit": f.get("unit", ""),
                 "required": bool(f.get("required")),
+                "max_length": FIELD_MAX_LENGTH,
             }
             for f in mapping["text_fields"]
         ],
@@ -200,11 +208,22 @@ def normalize_data(data) -> dict:
 
 
 def validate(data: dict):
-    """必須項目が埋まっているか確認する。埋まっていなければ 400 で返す。
+    """長すぎる欄が無く、必須項目が埋まっているか確認する。だめなら 400 で返す。
 
-    前提のある項目（「６ その他」の内容、大臣の認定など）は、前提を満たして
-    いるときだけ必須になる。満たしていなければ空欄のままでよい。
+    長さは組版より前に断る（FIELD_MAX_LENGTH）。前提のある項目（「６ その他」の
+    内容、大臣の認定など）は、前提を満たしているときだけ必須になる。満たして
+    いなければ空欄のままでよい。
     """
+    too_long = [
+        definition["label"]
+        for key, definition in _field_definitions().items()
+        if len(data["fields"].get(key, "")) > FIELD_MAX_LENGTH
+    ]
+    if too_long:
+        raise CertificateError(
+            f"次の項目は {FIELD_MAX_LENGTH} 文字までにしてください: " + "、".join(too_long)
+        )
+
     missing = []
     for key, definition in _field_definitions().items():
         if not definition.get("required") or not _field_is_active(key, data):
