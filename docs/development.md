@@ -220,7 +220,7 @@ backend/                      # Cloud Run サービス (FastAPI)
   app/xlsx_preview.py         # Excel の雛形を、プレビューの表（シートごとの JSON）にする
   app/templates/wall-quantity/  # 配布物の表計算ツールとその出所（source.json）
   app/templates/structural-cert/  # 構造計算安全証明書の Typst 雛形（certificate.typ）
-  app/fonts/                  # PDF に埋め込む日本語フォント（OFL 1.1）。計算書は Noto Sans JP、構造計算安全証明書は Noto Serif JP
+  app/fonts/                  # PDF に埋め込む日本語フォント（OFL 1.1）。計算書は Noto Sans JP、構造計算安全証明書は serif/ の Noto Serif JP
   app/wasm/                   # core/ をビルドした .wasm の置き場（コミットしない）
   .gcloudignore               # Cloud Build へ送るものの指定（app/wasm/ を落とさないため）
 core/                         # ポータルの計算の唯一の実装（Rust → wasm）

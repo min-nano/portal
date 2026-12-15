@@ -1,7 +1,7 @@
 // 構造計算によって建築物の安全性を確かめた旨の証明書（建築士法施行規則 第四号書式）。
 //
 // backend/app/structural_cert.py の render_pdf() が Typst で組版する。組版の
-// 根（root）は backend/app で、フォントは backend/app/fonts だけを使う（実行環境の
+// 根（root）は backend/app で、フォントは backend/app/fonts/serif だけを使う（実行環境の
 // フォントに左右されないように）。
 //
 // 入力は 2 つ:

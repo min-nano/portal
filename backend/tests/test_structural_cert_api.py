@@ -5,6 +5,7 @@ Drive・共有設定・認証は conftest のフェイクに差し替え、ル�
 実際に通して検証する。組版（Typst）は本物を使う。
 """
 
+import importlib
 import json
 
 from app import pdf_tools, structural_cert
@@ -118,6 +119,25 @@ def test_save_certifier_rejects_an_unknown_class(client, drive):
 
 
 # --- 見本（何も記入していない証明書） -----------------------------------------
+
+def test_typesetting_runs_off_the_event_loop(client, drive, monkeypatch):
+    """組版は CPU を使うので、見本も保存もスレッドで行う（イベントループを止めない）。"""
+    # app.tools はツールを同名の Tool として公開するので、モジュールはこう取る。
+    structural_cert_formatter = importlib.import_module("app.tools.structural_cert_formatter")
+    calls = []
+    original = structural_cert_formatter.run_in_threadpool
+
+    async def recording(func, *args, **kwargs):
+        calls.append(func)
+        return await original(func, *args, **kwargs)
+
+    monkeypatch.setattr(structural_cert_formatter, "run_in_threadpool", recording)
+    drive.configure_certificate()
+
+    assert client.get(PREVIEW_URL).status_code == 200
+    assert client.post(CERTIFICATES_URL, json=valid_body()).status_code == 200
+    assert calls == [structural_cert.blank_pdf, structural_cert.build_pdf]
+
 
 def test_preview_is_a_blank_certificate(client, drive):
     drive.configure_certificate()

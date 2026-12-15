@@ -11,6 +11,7 @@ PDF を tests/pdf_util.py がその場で組み立てて確かめる。
 
 import io
 import json
+import os
 
 import pytest
 import typst
@@ -435,6 +436,55 @@ def test_render_uses_only_the_bundled_serif_font(rendered):
             fonts.add(str(font.get_object()["/BaseFont"]))
 
     assert fonts and all("NotoSerifJP" in name for name in fonts)
+
+
+def test_render_reads_only_the_serif_font_folder():
+    # 計算書用の Noto Sans JP を組版のたびに読み込まないよう、証明書のフォントは
+    # 専用のフォルダに分けてある。
+    fonts = [n for n in os.listdir(structural_cert._FONTS_DIR) if n.endswith((".otf", ".ttf"))]
+
+    assert fonts == ["NotoSerifJP-Regular.otf"]
+
+
+def test_render_reuses_one_compiler_with_fresh_inputs():
+    first = structural_cert.render_pdf(sample_data(fields={"building_name": "一つ目邸"}), SAMPLE_CERTIFIER)
+    compiler = structural_cert._COMPILER
+    second = structural_cert.render_pdf(sample_data(fields={"building_name": "二つ目邸"}), SAMPLE_CERTIFIER)
+
+    # 同じコンパイラを使い回しても、入力は呼ぶたびのものが刷られる。
+    assert structural_cert._COMPILER is compiler
+    assert any(t.startswith("一つ目邸") for t in texts_of(first))
+    assert any(t.startswith("二つ目邸") for t in texts_of(second))
+    assert not any(t.startswith("一つ目邸") for t in texts_of(second))
+
+
+def test_render_rebuilds_the_compiler_after_an_unexpected_failure(monkeypatch):
+    structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER)
+
+    class Broken:
+        def compile(self, **_kwargs):
+            raise RuntimeError("壊れたコンパイラ")
+
+    monkeypatch.setattr(structural_cert, "_COMPILER", Broken())
+    with pytest.raises(RuntimeError):
+        structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER)
+
+    # 壊れたものは捨て、次は作り直して組める。
+    assert structural_cert._COMPILER is None
+    assert structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER).startswith(b"%PDF-")
+
+
+def test_render_keeps_the_compiler_after_a_template_error(monkeypatch):
+    class Failing:
+        def compile(self, **_kwargs):
+            raise typst.TypstError("雛形の誤り", "")
+
+    failing = Failing()
+    monkeypatch.setattr(structural_cert, "_COMPILER", failing)
+    with pytest.raises(typst.TypstError):
+        structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER)
+
+    assert structural_cert._COMPILER is failing
 
 
 def test_render_circles_only_the_selected_numbers(rendered):

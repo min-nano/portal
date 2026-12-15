@@ -14,6 +14,7 @@ portal_sdk.resolve_pdf_destination / save_pdf）は、他のツールと同じ�
 """
 
 from fastapi import Depends, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
 from .. import google_drive, portal_sdk, structural_cert
 from ..clerk_auth import User
@@ -62,8 +63,10 @@ async def preview_certificate(user: User = Depends(require_user)):
     証明者を設定し直せばすぐ変わるので、キャッシュさせない。
     """
     certifier = structural_cert.require_certifier(portal_sdk.get_settings(TOOL_ID))
+    # 組版は CPU を使うので、イベントループを止めないようスレッドで行う。
+    content = await run_in_threadpool(structural_cert.blank_pdf, certifier)
     return Response(
-        content=structural_cert.blank_pdf(certifier),
+        content=content,
         media_type=google_drive.PDF_MIME,
         headers={"Cache-Control": "no-store"},
     )
@@ -99,7 +102,8 @@ async def create_certificate(request: Request, user: User = Depends(require_user
         lambda: structural_cert.default_file_name(data),
     )
 
-    pdf_bytes = structural_cert.build_pdf(data, certifier)
+    # 組版は CPU を使うので、イベントループを止めないようスレッドで行う。
+    pdf_bytes = await run_in_threadpool(structural_cert.build_pdf, data, certifier)
     return portal_sdk.save_pdf(session, destination, pdf_bytes)
 
 

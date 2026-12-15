@@ -24,6 +24,7 @@ structural_cert_mapping.json に切り出してある（画面のフォームも
 import json
 import os
 import re
+import threading
 
 import typst
 
@@ -39,7 +40,14 @@ _MAPPING = None
 # （/structural_cert_mapping.json）でマッピングを読む。
 _TEMPLATE_PATH = os.path.join(_APP_DIR, "templates", "structural-cert", "certificate.typ")
 # 組版に使うフォントは同梱のものだけ（実行環境のフォントに左右されないように）。
-_FONTS_DIR = os.path.join(_APP_DIR, "fonts")
+# 証明書が使う Noto Serif JP だけを置いたフォルダを渡し、計算書用の Noto Sans JP
+# （app/fonts 直下）は読ませない。
+_FONTS_DIR = os.path.join(_APP_DIR, "fonts", "serif")
+
+# Typst のコンパイラはプロセスに 1 つ作って使い回す（フォントの読み込みと解析を
+# 1 回で済ませる）。1 つのコンパイラを同時に使わないよう、組版は鍵の中で行う。
+_COMPILER = None
+_COMPILER_LOCK = threading.Lock()
 
 DEFAULT_FILE_NAME = "構造計算安全証明書.pdf"
 
@@ -379,13 +387,26 @@ def render_pdf(data: dict, certifier: dict) -> bytes:
         "choices": data["choices"],
         "certifier": certifier,
     }
-    pdf_bytes = typst.compile(
-        _TEMPLATE_PATH,
-        root=_APP_DIR,
-        font_paths=[_FONTS_DIR],
-        ignore_system_fonts=True,
-        sys_inputs={"data": json.dumps(payload, ensure_ascii=False)},
-    )
+    global _COMPILER
+    with _COMPILER_LOCK:
+        if _COMPILER is None:
+            _COMPILER = typst.Compiler(
+                _TEMPLATE_PATH,
+                root=_APP_DIR,
+                font_paths=[_FONTS_DIR],
+                ignore_system_fonts=True,
+            )
+        try:
+            pdf_bytes = _COMPILER.compile(
+                sys_inputs={"data": json.dumps(payload, ensure_ascii=False)}
+            )
+        except typst.TypstError:
+            raise
+        except BaseException:
+            # 雛形の誤り（TypstError）以外の失敗では、コンパイラが壊れているかも
+            # しれないので捨て、次の組版で作り直す。
+            _COMPILER = None
+            raise
     # 証明書は 1 枚の書式。自由に書く欄は雛形の側で字を小さくして収めるが、
     # それでも収まらない長さだと枠ごと 2 枚目へ割れてしまうので、保存しない。
     if pdf_tools.page_count(pdf_bytes) > 1:
