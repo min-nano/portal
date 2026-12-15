@@ -533,6 +533,49 @@ def test_render_wraps_long_values_inside_the_cell():
     assert cell_text(page, "建築物の所在地", "建築物の名称及び用途") == long_text
 
 
+def test_render_shrinks_long_free_text_to_stay_on_one_page():
+    # 備考 100 字・所在地 60 字は、そのままの字の大きさでは 1 枚に収まらない長さ。
+    remarks = "備考の見本の文章です。" * 10
+    address = "長い所在地の見本です。" * 6
+    data = sample_data(fields={"remarks": remarks, "building_address": address})
+
+    page = page_of(structural_cert.render_pdf(data, SAMPLE_CERTIFIER))
+
+    assert cell_text(page, "備考") == remarks
+    assert cell_text(page, "建築物の所在地", "建築物の名称及び用途") == address
+    # 小さくした欄の文字は、ほかの欄の文字（10pt）より背が低い。
+    remark_lines = [line for line in page.lines if line.text.startswith("備考の見本")]
+    label = page.line_equal("備考")
+    assert all(line.box.height < label.box.height for line in remark_lines)
+
+
+def test_render_refuses_values_too_long_for_one_page():
+    data = sample_data(fields={"remarks": "とても長い備考です。" * 200})
+
+    with pytest.raises(CertificateError) as excinfo:
+        structural_cert.render_pdf(data, SAMPLE_CERTIFIER)
+
+    assert excinfo.value.status == 400
+    assert "1 枚に収まりません" in str(excinfo.value)
+
+
+def test_render_keeps_ordinary_numbers_copyable():
+    # 電話番号や認定番号のような長さの綴りには、幅ゼロの空白を挟まない
+    # （PDF から写した文字が元の値と一致するように）。
+    number = "TPRG-2026-000123-ABCDEFG"  # 24 文字
+    pdf = structural_cert.render_pdf(
+        sample_data(fields={"program_cert_number": number}),
+        {**SAMPLE_CERTIFIER, "phone": "042-000-0000"},
+    )
+    raw = "".join(
+        page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages
+    )
+
+    assert number in raw
+    assert "042-000-0000" in raw
+    assert "\u200b" not in raw
+
+
 def test_render_does_not_interpret_values_as_typst_markup():
     # 値は文字列のまま差し込む（Typst のマークアップ・コードとして評価しない）。
     hostile = '#panic("x") *太字* $x$ [括弧] #read("/main.py")'

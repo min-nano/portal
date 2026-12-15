@@ -61,7 +61,7 @@ Firebase Hosting  ──  /api/** リライト  ──▶  Cloud Run (portal-api
    * **Sessions → Customize session token** に `{"email": "{{user.primary_email_address}}"}` を入れます（バックエンドはこのメールアドレスで判定します）。
    * 本番のドメインを本番インスタンスに、プレビューの URL のパターンを開発インスタンスの Allowed origins に登録します。
 2. **[GCP プロジェクト](docs/setup.md#2-gcp-プロジェクト)** — 必要な API を有効にし、ランタイム用のサービスアカウント（`portal-api`）を作って、自分自身の署名権限（`roles/iam.serviceAccountTokenCreator`）を付けます。
-3. **[Domain-wide delegation](docs/setup.md#3-domain-wide-delegation代理アクセス)** — 管理コンソールで、ランタイム SA のクライアント ID に Drive のスコープを登録します（`drive.readonly` は必須。PDF を Drive へ保存するツールを使うなら `drive` と `documents` の両方も）。
+3. **[Domain-wide delegation](docs/setup.md#3-domain-wide-delegation代理アクセス)** — 管理コンソールで、ランタイム SA のクライアント ID に Drive のスコープを登録します（`drive.readonly` は必須。PDF を Drive へ保存するツールを使うなら `drive` も）。
 4. **[Drive のファイル選択](docs/setup.md#4-drive-のファイル選択設定不要)** — 設定は要りません。
 5. **[共有設定（Firestore）](docs/setup.md#5-共有設定firestore)** — Native モードのデータベースを作り、ランタイム SA に `roles/datastore.user` を付けます。データは画面から入れるので、手で入れるものはありません。
 6. **[Cloud Run](docs/setup.md#6-cloud-run-初回デプロイ)** — サービスの器を作るため、初回だけ手でデプロイします（サービス名とリージョンは `firebase.json` のリライト先と CI に合わせます）。環境変数は CI が毎回渡します。

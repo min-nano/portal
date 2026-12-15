@@ -24,12 +24,13 @@
 #let mapping = json("/structural_cert_mapping.json")
 
 // 欧文の長い綴り（型番・URL など）は、行の途中で折り返せる所が無く、そのままだと
-// 欄からはみ出す。12 文字以上の綴り（ASCII の ! から ~ の並び）は、どの文字の間でも
+// 欄からはみ出す。25 文字以上の綴り（ASCII の ! から ~ の並び）は、どの文字の間でも
 // 折り返せるようにする（幅ゼロの空白 U+200B を挟む。見た目は変わらない）。挟んだ
 // 空白は PDF の文字にも残るので、本文から読み戻すとき（pdf_tools）は空白として捨てる。
-// いちばん狭い欄（階数）にも 11 文字までは収まるので、それより短い綴りには挟まない。
+// 電話番号や認定番号のような普通の値に挟むと、PDF から写した文字が元の値と一致しなく
+// なるので、それらより十分長い綴りだけにする（数字だけの欄に 25 文字も書くことはない）。
 #let breakable(value) = value.replace(
-  regex("[!-~]{12,}"),
+  regex("[!-~]{25,}"),
   m => m.text.clusters().join(sym.zws),
 )
 #let field(key) = breakable(fields.at(key, default: ""))
@@ -124,6 +125,19 @@
 
 #let label-cell(body) = table.cell(body)
 
+// 自由に書く欄（所在地・名称及び用途・備考）は、長く書かれても証明書が 1 枚に
+// 収まるよう、決めた行数の高さを超えるときだけ字を小さくする（10pt から 7pt まで）。
+// 7pt でも収まらないときはそのまま刷り、2 枚目へはみ出したことは render_pdf() が
+// 見つけて止める。
+#let fitted(body, lines: 1) = layout(size => {
+  let limit = lines * 10pt + (lines - 1) * row-gap + 0.5pt
+  for s in (10pt, 9pt, 8pt) {
+    let sized = text(size: s, body)
+    if measure(block(width: size.width, sized)).height <= limit { return sized }
+  }
+  text(size: 7pt, body)
+})
+
 // --- 本文 --------------------------------------------------------------------
 
 第四号書式（第十七条の十四の二関係）
@@ -169,8 +183,8 @@
       columns: (150pt, 1fr),
       stroke: 0.75pt,
       inset: cell-inset,
-      [建築物の所在地], field("building_address"),
-      [建築物の名称及び用途], [#field("building_name")#h(1em)#field("building_use")],
+      [建築物の所在地], fitted(field("building_address"), lines: 2),
+      [建築物の名称及び用途], fitted([#field("building_name")#h(1em)#field("building_use")], lines: 2),
       [建築面積], with-unit(field("building_area"), [m#super[2]]),
       [延べ面積], with-unit(field("total_floor_area"), [m#super[2]]),
       [高さ],
@@ -210,7 +224,7 @@
           [３], [認定番号（#field("program_cert_number")#h(1fr)）],
         )
       },
-      [備考], field("remarks"),
+      [備考], fitted(field("remarks"), lines: 3),
     )
   },
 )

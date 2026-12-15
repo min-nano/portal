@@ -206,6 +206,11 @@ def read_layout(pdf_bytes: bytes) -> list[PageLayout]:
     return pages
 
 
+def page_count(pdf_bytes: bytes) -> int:
+    """PDF の頁数。"""
+    return len(PdfReader(io.BytesIO(pdf_bytes)).pages)
+
+
 def with_metadata(pdf_bytes: bytes, metadata: dict[str, str]) -> bytes:
     """文書情報に独自のキーを足して書き出す（元の文書情報は残す）。"""
     writer = PdfWriter(clone_from=io.BytesIO(pdf_bytes))

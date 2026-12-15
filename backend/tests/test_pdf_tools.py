@@ -1,6 +1,9 @@
 """PDF ユーティリティ（文字座標・図形の抽出と文書情報）のテスト。"""
 
+import io
+
 import pytest
+from pypdf import PdfWriter
 
 from app import pdf_tools
 from app.pdf_tools import Box
@@ -134,3 +137,13 @@ def test_box_helpers():
     assert inner.union(outer) == outer
     assert inner.vertical_overlap(Box(0.0, 15.0, 1.0, 30.0)) == pytest.approx(5.0)
     assert inner.vertical_overlap(Box(0.0, 30.0, 1.0, 40.0)) == 0.0
+
+
+def test_page_count_counts_the_pages():
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.add_blank_page(width=100, height=100)
+    output = io.BytesIO()
+    writer.write(output)
+
+    assert pdf_tools.page_count(output.getvalue()) == 2

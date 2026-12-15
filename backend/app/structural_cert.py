@@ -352,13 +352,21 @@ def render_pdf(data: dict, certifier: dict) -> bytes:
         "choices": data["choices"],
         "certifier": certifier,
     }
-    return typst.compile(
+    pdf_bytes = typst.compile(
         _TEMPLATE_PATH,
         root=_APP_DIR,
         font_paths=[_FONTS_DIR],
         ignore_system_fonts=True,
         sys_inputs={"data": json.dumps(payload, ensure_ascii=False)},
     )
+    # 証明書は 1 枚の書式。自由に書く欄は雛形の側で字を小さくして収めるが、
+    # それでも収まらない長さだと枠ごと 2 枚目へ割れてしまうので、保存しない。
+    if pdf_tools.page_count(pdf_bytes) > 1:
+        raise CertificateError(
+            "入力が長すぎて、証明書が 1 枚に収まりません。"
+            "備考や所在地などを短くしてください。"
+        )
+    return pdf_bytes
 
 
 def build_pdf(data: dict, certifier: dict) -> bytes:
