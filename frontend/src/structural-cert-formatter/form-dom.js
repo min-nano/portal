@@ -45,6 +45,7 @@ export function buildField(doc, field, { hideLabel, labelledBy, dependency } = {
     },
     { hideLabel, labelledBy: hideLabel ? labelledBy : '' }
   );
+  if (field.max_length) control.maxLength = field.max_length;
   if (dependency) {
     control.dataset.requiresChoice = dependency.choice;
     control.dataset.requiresValue = dependency.option.value;

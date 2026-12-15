@@ -1,42 +1,29 @@
 """構造計算安全証明書 作成ツールの API（/api/tools/structural-cert-formatter/**）。
 
-雛形（Google ドキュメント）と保存先フォルダを Drive から選び、設定を
-Firestore に保存する点は excel-report-formatter と同じ。生成は雛形を
-複製 → プレースホルダー置換 → PDF 書き出し → 選択肢へ ○ を描き込み →
-Drive へ保存、という流れで、すべて実行ユーザー本人の代理権限で行う。
+証明書は、リポジトリにある Typst の雛形（app/templates/structural-cert/
+certificate.typ）でサーバーが組版し、実行ユーザー本人の代理権限で Drive へ
+保存する（structural_cert.build_pdf）。
 
-雛形の設定（portal_sdk.Template）も、保存先の確かめ方（上書き先が PDF か・
-保存先がフォルダか。portal_sdk.resolve_pdf_destination / save_pdf）も、
-他のツールと同じものなので土台にある。
+証明者（証明書の右上に刷る建築士と建築士事務所）は、個人名や電話番号が
+入るので雛形には書かず、ツールの共有設定（Firestore）に持つ。画面では
+タイトル横の「証明者」の「設定」から全員共通で入力する。
+
+保存先の確かめ方（上書き先が PDF か・保存先がフォルダか。
+portal_sdk.resolve_pdf_destination / save_pdf）は、他のツールと同じものなので
+土台にある。
 """
 
-from fastapi import Depends, Request
+from fastapi import Depends, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
-from .. import google_docs, google_drive, portal_sdk, structural_cert
+from .. import google_drive, portal_sdk, structural_cert
 from ..clerk_auth import User
-from ..google_drive import DriveError
-from ..portal_sdk import Template, Tool, require_user
+from ..portal_sdk import Tool, require_internal_user, require_user
 from ..structural_cert import CertificateError
 
 TOOL_ID = "structural-cert-formatter"
 
 router = portal_sdk.tool_router(TOOL_ID)
-
-# 雛形は Google ドキュメント（プレースホルダーを Docs API で置換するため、
-# Word 形式などのアップロードファイルでは置換できない）。
-TEMPLATE = Template(
-    tool_id=TOOL_ID,
-    mime_type=google_drive.GOOGLE_DOC_MIME,
-    error=CertificateError,
-    wrong_type_message=(
-        "雛形は Google ドキュメントである必要があります。"
-        "Word 形式などをアップロードしている場合は、Google ドキュメント形式へ変換してください。"
-    ),
-    unconfigured_message=(
-        "雛形が未設定です。画面の「雛形を設定」から、Google Drive 上の"
-        "証明書の雛形（Google ドキュメント）を選択してください。"
-    ),
-)
 
 
 @router.get("/config")
@@ -45,64 +32,47 @@ async def get_certificate_config(user: User = Depends(require_user)):
     return structural_cert.form_config()
 
 
-@router.get("/template")
-async def get_template_status(user: User = Depends(require_user)):
-    """雛形の設定状態を返す。UI の初期表示で使う。
+# --- 証明者（共有設定） --------------------------------------------------------
 
-    保存先はここでは持たない。証明書の保存先は「編集中のファイル」そのもの
-    （上書き保存）か、新規保存のたびにファイル選択ダイアログで選ぶフォルダで、共有設定と
-    して固定するものではないため。
+
+@router.get("/certifier")
+async def get_certifier(user: User = Depends(require_user)):
+    """証明者の設定の状態と値。UI の初期表示と設定ダイアログで使う。"""
+    return structural_cert.certifier_status(portal_sdk.get_settings(TOOL_ID))
+
+
+@router.put("/certifier")
+async def save_certifier(request: Request, user: User = Depends(require_internal_user)):
+    """証明者を確かめて共有設定へ保存し、保存した値を返す。
+
+    全員の証明書に刷られる共通の設定なので、書き換えはサイトの設定と同じく
+    社内ユーザーに限る。ツールの共有設定にほかの値があっても消さない。
     """
-    return TEMPLATE.status()
+    certifier = structural_cert.normalize_certifier(await portal_sdk.json_body(request))
+    settings = portal_sdk.get_settings(TOOL_ID)
+    portal_sdk.set_settings(
+        TOOL_ID, {**settings, structural_cert.CERTIFIER_SETTINGS_KEY: certifier}
+    )
+    return {"configured": True, "certifier": certifier}
 
 
-@router.put("/template")
-async def save_certificate_template(
-    request: Request, user: User = Depends(require_user)
-):
-    """雛形の Google ドキュメントを選択し、親フォルダとファイル名を保存する。
+@router.get("/preview")
+async def preview_certificate(user: User = Depends(require_user)):
+    """今の証明者で組んだ、何も記入していない証明書（画面で証明者の名前を押したときのポップアップ）。
 
-    excel-report-formatter と同じく「フォルダ + ファイル名」で覚えるので、
-    同じフォルダに同名で差し替えれば自動的に最新版が使われる。雛形は滅多に
-    変わらないため、画面ではタイトル横の小さな設定ボタンから設定する。
+    証明者を設定し直せばすぐ変わるので、キャッシュさせない。
     """
-    file_id = (await portal_sdk.json_body(request)).get("fileId")
-    return TEMPLATE.save(portal_sdk.delegated_session(user), file_id)
+    certifier = structural_cert.require_certifier(portal_sdk.get_settings(TOOL_ID))
+    # 組版は CPU を使うので、イベントループを止めないようスレッドで行う。
+    content = await run_in_threadpool(structural_cert.blank_pdf, certifier)
+    return Response(
+        content=content,
+        media_type=google_drive.PDF_MIME,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
-@router.get("/template/preview")
-async def preview_template(user: User = Depends(require_user)):
-    """今の雛形の中身を返す（画面で雛形のファイル名を押したときのポップアップ）。"""
-    return TEMPLATE.preview(portal_sdk.delegated_session(user))
-
-
-def _render(session, data: dict, settings: dict) -> tuple[bytes, list]:
-    """雛形からフォーム入力を差し込んだ PDF を作る。
-
-    雛形そのものは触らず、複製に対して置換 → PDF 書き出し → 複製を削除。
-    最後に該当する選択肢へ ○ を描き込み、再編集用にフォーム入力を
-    文書情報として埋め込む。
-    """
-    folder_id, file_name = TEMPLATE.require(settings)
-    template = google_drive.find_latest_file(session, folder_id, file_name)
-    copy = google_drive.copy_file(session, template["id"], f"[一時] {file_name}")
-    try:
-        counts = google_docs.replace_all_text(
-            session, copy["id"], structural_cert.build_replacements(data)
-        )
-        exported = google_drive.export_file(session, copy["id"], google_drive.PDF_MIME)
-    finally:
-        try:
-            google_drive.delete_file(session, copy["id"])
-        except DriveError:
-            # 後片付けの失敗で生成そのものを失敗させない。一時ファイルが
-            # 残るだけで証明書は正しく作れているうえ、finally の中で
-            # 送出すると本来のエラー（置換・書き出しの失敗）を覆い隠して
-            # しまうため、ここで握りつぶす。
-            pass
-
-    warnings = structural_cert.missing_placeholder_warnings(counts, data)
-    return structural_cert.finalize_pdf(exported, data), warnings
+# --- 生成と保存 ---------------------------------------------------------------
 
 
 @router.post("/certificates")
@@ -118,15 +88,12 @@ async def create_certificate(request: Request, user: User = Depends(require_user
     body = await portal_sdk.json_body(request)
     data = structural_cert.normalize_data(body)
     structural_cert.validate(data)
-
-    # 設定は 1 リクエストにつき 1 回だけ読む。
-    settings = TEMPLATE.settings()
-    TEMPLATE.require(settings)
+    certifier = structural_cert.require_certifier(portal_sdk.get_settings(TOOL_ID))
 
     session = portal_sdk.delegated_write_session(user)
 
-    # 保存先の確認は生成の前に済ませる。保存できない指定のために雛形を複製・
-    # 書き出しするのは無駄なうえ、後片付けの機会も増えるため。
+    # 保存先の確認は生成の前に済ませる。保存できない指定のために組版するのは
+    # 無駄なため。
     destination = portal_sdk.resolve_pdf_destination(
         session,
         body.get("save"),
@@ -135,8 +102,9 @@ async def create_certificate(request: Request, user: User = Depends(require_user
         lambda: structural_cert.default_file_name(data),
     )
 
-    pdf_bytes, warnings = _render(session, data, settings)
-    return portal_sdk.save_pdf(session, destination, pdf_bytes, warnings=warnings)
+    # 組版は CPU を使うので、イベントループを止めないようスレッドで行う。
+    pdf_bytes = await run_in_threadpool(structural_cert.build_pdf, data, certifier)
+    return portal_sdk.save_pdf(session, destination, pdf_bytes)
 
 
 # 証明書 PDF の読み戻し（アップロード / Drive）。段取りは計算書ツールと同じ。

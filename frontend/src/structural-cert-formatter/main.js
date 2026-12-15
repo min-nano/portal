@@ -1,9 +1,14 @@
 // 構造計算安全証明書 作成ツール。
 //
-// Google ドキュメントの雛形（{{…}} のプレースホルダー）をバックエンドが
-// 実データで差し替えて PDF 化し、選んだ選択肢に印（番号は ○、□ はレ点）を
-// 描き込んで Drive へ保存する。フォームの項目定義は /config が配信する
-// （雛形マッピングが単一の情報源で、この画面には項目を持たない）。
+// フォームの入力を、バックエンドがリポジトリにある Typst の雛形で組版して PDF に
+// し（選んだ選択肢には印。番号は ○、□ はレ点）、Drive へ保存する。フォームの
+// 項目定義は /config が配信する（証明書マッピングが単一の情報源で、この画面には
+// 項目を持たない）。
+//
+// 証明書の右上に刷る証明者（建築士と建築士事務所）は、全員共通の設定として
+// タイトル右の「証明者」の「設定」で入力する（/certifier）。未設定のあいだは
+// 保存できない。氏名を押すと、今の証明者で組んだ何も記入していない証明書を
+// ポップアップで見られる（/preview）。
 //
 // 作成だけでなく編集にも対応する。ファイル操作の考え方は通常のアプリと同じで、
 // 「新規作成 / 開く / 保存 / 別名で保存」の 4 つ。開いているファイルがあれば
@@ -41,16 +46,18 @@ import {
   emptyFormData,
   formSignature,
   mergeFormData,
+  tooLongFields,
   validateFormData,
 } from './form-logic.js';
 
 const TOOL_API = '/api/tools/structural-cert-formatter';
 
-const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
 const PDF_MIME = 'application/pdf';
 
 let config = null; // /config の応答（text_fields / choice_groups / sections）
-let templateConfigured = false; // /template の応答（雛形が設定済みか）
+let certifierConfigured = false; // /certifier の応答（証明者が設定済みか）
+// 保存してある証明者の値（設定のダイアログを開いたときの初期値）。
+let savedCertifier = {};
 let sourceFile = null; // 開いているファイル（Drive 上の PDF）。{ id, name }
 // 今開いている文書の名前。保存ダイアログの初期値に使う（空ならフォームから作る）。
 let documentName = '';
@@ -87,47 +94,85 @@ function showResult(link, fileName) {
 }
 
 function updateSubmitState() {
-  const ready = Boolean(config) && templateConfigured;
+  const ready = Boolean(config) && certifierConfigured;
   document.getElementById('submitBtn').disabled = !ready;
   document.getElementById('saveAsBtn').disabled = !ready;
 }
 
-// --- 設定（雛形） -----------------------------------------------------------
+// --- 証明者（全員共通の設定） -------------------------------------------------
 
 // 表示はタイトル横の狭い場所なので、名前は 1 行に収めて省略する
 // （全体は title 属性でホバー時に読める）。設定済みなら、名前を押すと
-// 雛形の中身をポップアップで見られる。
-function showTemplateName(text, configured) {
-  const el = document.getElementById('templateName');
+// 今の証明者で組んだ何も記入していない証明書をポップアップで見られる。
+function showCertifierName(text, configured) {
+  const el = document.getElementById('certifierName');
   el.textContent = text;
-  el.title = configured ? `${text}（押すと中身を表示します）` : text;
+  el.title = configured ? `${text}（押すと証明書の見本を表示します）` : text;
   el.className = configured ? 'name' : 'unset';
   el.disabled = !configured;
 }
 
-async function refreshTemplateStatus() {
+function applyCertifierStatus(status) {
+  certifierConfigured = status.configured;
+  savedCertifier = status.certifier;
+  showCertifierName(status.configured ? savedCertifier.name : '未設定', status.configured);
+  updateSubmitState();
+}
+
+async function refreshCertifierStatus() {
   try {
-    const status = await apiGet(`${TOOL_API}/template`);
-    templateConfigured = status.configured;
-    showTemplateName(status.configured ? status.fileName : '未設定', status.configured);
+    applyCertifierStatus(await apiGet(`${TOOL_API}/certifier`));
   } catch (error) {
     // 狭い表示欄に長い文言は入らないので、理由は画面下のメッセージ欄に出す。
-    templateConfigured = false;
-    showTemplateName('取得できません', false);
+    certifierConfigured = false;
+    showCertifierName('取得できません', false);
     showMessage(error.message, 'red');
+    updateSubmitState();
   }
-  updateSubmitState();
+}
+
+// 設定のダイアログ（overlay.html）。欄の data-certifier が API の項目名。
+// 閉じるのはキャンセル・Esc・保存できたとき。開くたびに保存してある値から
+// 始めるので、保存せずに閉じた入力は次に開いたときに残らない。
+function certifierInputs() {
+  return [...document.querySelectorAll('#certifierBox [data-certifier]')];
+}
+
+function openCertifier() {
+  certifierInputs().forEach((input) => {
+    input.value = savedCertifier[input.dataset.certifier] || '';
+  });
+  document.getElementById('certifierError').textContent = '';
+  document.getElementById('certifierBox').showModal();
+}
+
+function closeCertifier() {
+  document.getElementById('certifierBox').close();
+}
+
+async function saveCertifier() {
+  const values = Object.fromEntries(
+    certifierInputs().map((input) => [input.dataset.certifier, input.value.trim()])
+  );
+  const button = document.getElementById('certifierSaveBtn');
+  button.disabled = true;
+  try {
+    applyCertifierStatus(await apiSendJson(`${TOOL_API}/certifier`, 'PUT', values));
+    closeCertifier();
+    showMessage('証明者を保存しました。', 'green');
+  } catch (error) {
+    // ダイアログの下のページには見えないので、ダイアログの中に出す。
+    document.getElementById('certifierError').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // --- Drive からの選択（../drive-picker.js） ---------------------------------
 
-// 雛形・開く PDF・保存先フォルダの 3 用途。選ぶ画面は drive-picker.js に任せ、
+// 開く PDF・保存先フォルダの 2 用途。選ぶ画面は drive-picker.js に任せ、
 // ここでは「何を選ばせるか」だけを持つ。選ばれた後の処理は呼び出し側。
 const PICKERS = {
-  template: {
-    title: '雛形（Google ドキュメント）を選択',
-    mimeTypes: GOOGLE_DOC_MIME,
-  },
   source: {
     title: '編集する証明書 PDF を選択',
     mimeTypes: PDF_MIME,
@@ -145,21 +190,6 @@ async function chooseFromDrive(kind) {
   } catch (error) {
     showMessage(error.message, 'red');
     return null;
-  }
-}
-
-async function chooseTemplate() {
-  const file = await chooseFromDrive('template');
-  if (!file) return;
-  showMessage('雛形を設定しています...', '#333');
-  try {
-    const result = await apiSendJson(`${TOOL_API}/template`, 'PUT', {
-      fileId: file.id,
-    });
-    await refreshTemplateStatus();
-    showMessage(`雛形を設定しました: ${result.fileName}`, 'green');
-  } catch (error) {
-    showMessage(error.message, 'red');
   }
 }
 
@@ -335,6 +365,12 @@ async function save(mode) {
     return false;
   }
 
+  const tooLong = tooLongFields(config, data);
+  if (tooLong.length > 0) {
+    showMessage('次の項目が長すぎます: ' + tooLong.join('、'), 'red');
+    return false;
+  }
+
   if (mode === 'overwrite') {
     // 上書きは同じファイルへの書き戻しなので、名前も場所も尋ねない。
     // 取り消しづらい操作ではあるので、対象だけ明示して確認する。
@@ -384,7 +420,6 @@ async function sendSaveRequest(data, saveSpec) {
         : `保存しました: ${result.fileName}`,
       'green'
     );
-    showWarnings(result.warnings);
     showResult(result.webViewLink, result.fileName);
     // 保存したファイルを、そのまま「開いているファイル」として続けて編集できる
     // ようにする（次の「保存」はこのファイルへの上書きになる）。
@@ -411,8 +446,10 @@ async function sendSaveRequest(data, saveSpec) {
 // page-start.js が画面を出す（それまでは読み込み中の表示のまま）。
 async function prepare() {
 
-  document.getElementById('templateBtn').addEventListener('click', chooseTemplate);
-  connectTemplatePreview(document.getElementById('templateName'), `${TOOL_API}/template/preview`);
+  document.getElementById('certifierBtn').addEventListener('click', openCertifier);
+  document.getElementById('certifierSaveBtn').addEventListener('click', saveCertifier);
+  document.getElementById('certifierCancelBtn').addEventListener('click', closeCertifier);
+  connectTemplatePreview(document.getElementById('certifierName'), `${TOOL_API}/preview`);
   document.getElementById('newBtn').addEventListener('click', newDocument);
   document.getElementById('loadBtn').addEventListener('click', openFromDrive);
   document.getElementById('uploadBtn').addEventListener('click', openUploaded);
@@ -430,7 +467,7 @@ async function prepare() {
 
   const [loadedConfig] = await Promise.all([
     apiGet(`${TOOL_API}/config`),
-    refreshTemplateStatus(),
+    refreshCertifierStatus(),
   ]);
   config = loadedConfig;
 

@@ -17,6 +17,7 @@ import {
   isoFromDateFields,
   mergeFormData,
   suggestedFileName,
+  tooLongFields,
   validateFormData,
 } from '../src/structural-cert-formatter/form-logic.js';
 
@@ -115,6 +116,47 @@ describe('mergeFormData', () => {
   it('中身が無くても空のフォームデータになる', () => {
     expect(mergeFormData(config, {})).toEqual(emptyFormData(config));
     expect(mergeFormData(config, null)).toEqual(emptyFormData(config));
+  });
+});
+
+describe('tooLongFields', () => {
+  const limited = {
+    ...config,
+    text_fields: [
+      { key: 'remarks', label: '備考', max_length: 3 },
+      { key: 'other_calc_type', label: 'その他の構造計算の種類', max_length: 3 },
+      { key: 'building_name', label: '建築物の名称' },
+    ],
+  };
+  const fields = (overrides) => ({
+    remarks: '',
+    other_calc_type: '',
+    building_name: '',
+    ...overrides,
+  });
+
+  it('上限を超えた欄だけを、上限と一緒に返す', () => {
+    const long = { fields: fields({ remarks: 'あいうえ', building_name: 'x'.repeat(500) }), choices: {} };
+
+    expect(tooLongFields(limited, long)).toEqual(['備考（3 文字まで）']);
+  });
+
+  it('文字（コードポイント）で数える', () => {
+    // 𠮷 は UTF-16 では 2 単位だが 1 文字。サーバー（Python の len）と同じ数え方。
+    const atLimit = { fields: fields({ remarks: '𠮷野家' }), choices: {} };
+
+    expect(tooLongFields(limited, atLimit)).toEqual([]);
+  });
+
+  it('無効な欄（前提の選択肢を選んでいない欄）は数えない', () => {
+    // 「その他の構造計算の種類」は「６ その他」を選んだときだけ有効（サーバーは
+    // 無効な欄を空にして受け付ける）。
+    const long = fields({ other_calc_type: '限界耐力計算' });
+
+    expect(tooLongFields(limited, { fields: long, choices: { calc_type: '1' } })).toEqual([]);
+    expect(tooLongFields(limited, { fields: long, choices: { calc_type: '6' } })).toEqual([
+      'その他の構造計算の種類（3 文字まで）',
+    ]);
   });
 });
 

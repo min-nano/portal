@@ -340,7 +340,7 @@ class Template:
         return JSONResponse({"sheets": sheets}, headers=headers)
 
 
-# --- 代理アクセス（Drive / Docs） --------------------------------------------
+# --- 代理アクセス（Drive） ---------------------------------------------------
 #
 # 代理アクセス（domain-wide delegation）は Workspace の中のアカウントにしか
 # 効かない。外部ユーザーには、なりかわりを頼む前にここで断る（外部ユーザーにも
@@ -423,7 +423,7 @@ def resolve_pdf_destination(
 def save_pdf(session, destination: dict, pdf_bytes: bytes, **extra) -> dict:
     """PDF を保存し、画面へ返す形（保存方法と保存されたファイル）にして返す。
 
-    extra はツールが添えるもの（証明書の warnings、計算書の verification）。
+    extra はツールが添えるもの（たとえば計算書の verification）。
     """
     if destination["mode"] == "overwrite":
         saved = google_drive.update_file_content(

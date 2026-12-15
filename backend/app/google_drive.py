@@ -9,11 +9,9 @@ Clerk JWT で確認したメールアドレスのユーザーとして Drive を
 
   * delegated_session() …… drive.readonly。雛形の取得と、選ばれたファイルの
     確認だけを行う（現況検査レポート作成ツールはこちらだけで完結する）。
-  * delegated_write_session() … drive + documents。構造計算安全証明書
-    作成ツールが、雛形の Google ドキュメントを複製して差し替え、PDF を
-    Drive へ保存するために使う。面材張り大壁の計算書の保存も同じものを使う
-    （documents は使わないが、トークンは 2 つのスコープをまとめて取る）。
-    書き込みが必要な操作だけこちらを使う。
+  * delegated_write_session() … drive。構造計算安全証明書と面材張り大壁の
+    計算書の PDF を Drive へ保存するために使う。書き込みが必要な操作だけ
+    こちらを使う。
 
 アクセストークンはブラウザへ渡さないのが原則。例外は delegated_read_token()
 （drive.readonly）だけで、PDF 結合ツールが数百 MB のスキャンを
@@ -40,7 +38,6 @@ from .errors import PortalError
 
 DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
-DOCUMENTS_SCOPE = "https://www.googleapis.com/auth/documents"
 
 _TOKEN_URI = "https://oauth2.googleapis.com/token"
 _FILES_URL = "https://www.googleapis.com/drive/v3/files"
@@ -199,17 +196,12 @@ def delegated_session(user_email: str) -> AuthorizedSession:
 
 
 def delegated_write_session(user_email: str) -> AuthorizedSession:
-    """user_email の代理で Drive へ書き込み、Docs を編集できるセッション。
+    """user_email の代理で Drive へ書き込めるセッション。
 
-    証明書の生成は「雛形の複製 → プレースホルダー置換 → PDF 書き出し →
-    複製の削除 → Drive へ保存」という流れで、いずれも実行ユーザー本人の
-    権限で行う。本人が書き込めない場所には保存できない。面材張り大壁の
-    計算書の保存もこのセッションを使う（documents は使わないが、2 つの
-    スコープをまとめて取るので、どちらも登録が要る）。
+    証明書・計算書の保存（新規作成と上書き）は、実行ユーザー本人の権限で
+    行う。本人が書き込めない場所には保存できない。
     """
-    return AuthorizedSession(
-        _cached_credentials([DRIVE_SCOPE, DOCUMENTS_SCOPE], subject=user_email)
-    )
+    return AuthorizedSession(_cached_credentials([DRIVE_SCOPE], subject=user_email))
 
 
 def delegated_scoped_session(user_email: str, scopes: list[str]) -> AuthorizedSession:
@@ -331,20 +323,6 @@ def fetch_latest_template(
     """フォルダ内の同名ファイルのうち最新のものをダウンロードする。"""
     latest = find_latest_file(session, folder_id, file_name)
     return download_file(session, latest["id"], context="雛形のダウンロード")
-
-
-def copy_file(session: AuthorizedSession, file_id: str, name: str) -> dict:
-    """ファイルを複製する（複製先は実行ユーザーのマイドライブ）。
-
-    雛形そのものを書き換えないよう、置換は必ず複製に対して行う。
-    """
-    resp = session.post(
-        f"{_FILES_URL}/{file_id}/copy",
-        params={"fields": "id, name", "supportsAllDrives": "true"},
-        json={"name": name},
-    )
-    _raise_for_status(resp, "雛形の複製")
-    return resp.json()
 
 
 def export_file(

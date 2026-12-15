@@ -96,6 +96,27 @@ export function validateFormData(config, data) {
   return missing;
 }
 
+/**
+ * 文字数の上限（/config の max_length）を超えた記入欄を「ラベル（N 文字まで）」で返す。
+ *
+ * 入力欄は上限より長く打てないが、読み込んだ PDF から入れた値は切り詰めないので、
+ * 保存の前にここで確かめる。data は collectFormData が作ったもの（どの欄も前後の
+ * 空白を落とした文字列）。数え方はサーバー（Python の len）に合わせて文字
+ * （コードポイント）単位。無効な欄（前提の選択肢を選んでいない欄）はサーバーが
+ * 空にして受け付けるので、数えない（validateFormData と同じ）。
+ */
+export function tooLongFields(config, data) {
+  const dependencies = fieldDependencies(config);
+  return config.text_fields
+    .filter(
+      (field) =>
+        field.max_length &&
+        isFieldActive(dependencies.get(field.key), data) &&
+        Array.from(data.fields[field.key]).length > field.max_length
+    )
+    .map((field) => `${field.label}（${field.max_length} 文字まで）`);
+}
+
 // --- 証明日 -----------------------------------------------------------------
 //
 // 証明書には和暦（{{年号年}} 年 {{月}} 月 {{日}} 日）で刷るが、入力は日付

@@ -38,8 +38,6 @@ vi.mock('../src/template-preview.js', () => ({
   connectTemplatePreview: (...args) => mocks.connectTemplatePreview(...args),
 }));
 
-// 証明書ツールの画面の組み立てに使う定義（項目は無くてよい）。
-const EMPTY_CERT_CONFIG = { text_fields: [], choice_groups: [], sections: [] };
 // 傾斜測定の報告フォームの定義（計測点は無くてよい）。
 const EMPTY_REPORT_CONFIG = { measurement_groups: [], validation: {}, max_rooms: 3 };
 
@@ -49,12 +47,6 @@ const TOOLS = [
     dir: 'excel-report-formatter',
     api: '/api/tools/excel-report-formatter',
     config: EMPTY_REPORT_CONFIG,
-  },
-  {
-    name: '構造計算安全証明書 作成ツール',
-    dir: 'structural-cert-formatter',
-    api: '/api/tools/structural-cert-formatter',
-    config: EMPTY_CERT_CONFIG,
   },
 ];
 
