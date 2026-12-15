@@ -9,7 +9,7 @@ typst>=0.15.2,<0.16
 # 構造計算安全証明書（PDF）の読み戻し。pdfminer.six は文字と図形（○・レ点）の
 # 座標取得（既存 PDF の解析）に、pypdf は文書情報の読み書きに使う。
 # python-multipart は PDF アップロードの受け取りに必要。
-pypdf>=7.1.1,<8
+pypdf>=7.3.1,<8
 pdfminer.six>=20260107
 python-multipart>=0.0.34,<1
 # 釘配列諸定数の計算は Rust で書いた唯一の実装（core/）を wasm として動かす。
