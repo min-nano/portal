@@ -591,7 +591,7 @@ def test_render_keeps_values_inside_the_narrow_floor_cell(value):
     [
         ({"structure": "RC(WRC)+S(CFT)"}, "RC(WRC)+S(CFT)"),
         # 値だけなら地上のマスに収まる（単位の「階」は次の行へ送れる）。
-        ({"floors_above": "PH1F+RF+M"}, "PH1F+RF+M"),
+        ({"floors_above": "PH1F+RF+M2"}, "PH1F+RF+M2"),
     ],
 )
 def test_render_leaves_values_that_fit_their_cell_untouched(fields, expected):
