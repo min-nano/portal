@@ -1,5 +1,5 @@
 fastapi>=0.165.0,<1
-uvicorn[standard]>=0.54.0,<1
+uvicorn[standard]>=0.56.0,<1
 openpyxl==3.1.5
 # 構造計算安全証明書（PDF）の組版。リポジトリにある Typst の雛形
 # （app/templates/structural-cert）を、同梱の Noto Serif JP で PDF にする。
