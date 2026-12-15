@@ -518,6 +518,71 @@ def test_render_omits_the_phone_line_without_a_phone():
     assert not any(text.startswith("電話") for text in texts)
 
 
+LONG_CERTIFIER = {
+    **SAMPLE_CERTIFIER,
+    "architectRegistrar": "和歌山県知事",
+    "architectNumber": "99999",
+    "officePrefecture": "神奈川県",
+    "officeNumber": "99999",
+    "officeAddress": "神奈川県相模原市緑区見本町1234番地5",
+}
+
+# 枠の内側の左端（左余白 30mm ＋ 枠の内余白 8.5pt）と、証明者の 2 行目以降の字下げ
+# （2.85em、10pt の文字で 28.5pt）。
+FRAME_INNER_X = 30 / 25.4 * 72 + 8.5
+CERTIFIER_SUB_INDENT = 28.5
+# 書式どおりの位置（本文の左端から 189pt）に置いたときの、氏名の行の左端。
+CERTIFIER_NAME_FORM_X = FRAME_INNER_X + 189.0 + CERTIFIER_SUB_INDENT
+
+
+def name_x(page) -> float:
+    return page.line_equal("氏名見本太郎").box.x0
+
+
+def certifier_lines(page) -> list[str]:
+    """証明日の行と委託者の行の間に刷られた行（証明者の欄）。"""
+    texts = [line.text for line in page.lines]
+    date = next(i for i, text in enumerate(texts) if text.endswith("日"))
+    client = next(i for i, text in enumerate(texts) if text.startswith("委託者"))
+    return texts[date + 1 : client]
+
+
+def test_render_keeps_the_certifier_block_at_the_form_position_when_it_fits():
+    page = page_of(structural_cert.render_pdf(sample_data(), SAMPLE_CERTIFIER))
+
+    assert name_x(page) == pytest.approx(CERTIFIER_NAME_FORM_X, abs=0.5)
+
+
+def test_render_moves_a_long_certifier_block_left_to_keep_each_line_whole():
+    page = page_of(structural_cert.render_pdf(sample_data(), LONG_CERTIFIER))
+
+    # 長い行も折り返さず、証明者の欄は 1 項目 1 行のまま（5 行）で、枠の右端を越えない。
+    assert certifier_lines(page) == [
+        "(二級)建築士(和歌山県知事)登録第99999号",
+        "氏名見本太郎",
+        "(二級)建築士事務所(神奈川県)知事登録第99999号",
+        "所在地神奈川県相模原市緑区見本町1234番地5",
+        "電話03(0000)0000番",
+    ]
+    assert all(line.box.x1 <= 531.0 for line in page.lines)
+    # 欄ごと左へ寄るので、氏名の行も書式の位置より左から始まる。
+    assert name_x(page) < CERTIFIER_NAME_FORM_X - 1.0
+
+
+def test_render_wraps_a_certifier_line_too_long_for_the_frame():
+    address = "見本町一丁目" * 12
+    certifier = {**LONG_CERTIFIER, "officeAddress": address}
+
+    page = page_of(structural_cert.render_pdf(sample_data(), certifier))
+
+    # 左端まで寄せても収まらない行は、枠の左端から置いて、枠の中で折り返す。
+    assert name_x(page) == pytest.approx(FRAME_INNER_X + CERTIFIER_SUB_INDENT, abs=0.5)
+    assert all(line.box.x1 <= 531.0 for line in page.lines)
+    lines = certifier_lines(page)
+    start = next(i for i, text in enumerate(lines) if text.startswith("所在地"))
+    assert "".join(lines[start:-1]) == "所在地" + address
+
+
 def test_render_wraps_long_values_inside_the_cell():
     long_word = "LongUnbreakableAlphanumericString" * 2 + "0123456789"
     long_text = "長い所在地の見本です。" * 4

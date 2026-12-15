@@ -185,8 +185,12 @@
     ]
 
     // 証明者（ツールの共有設定）。電話は無ければ行ごと省く。
-    pad(left: 189pt, grid(
-      columns: (auto, 1fr),
+    // 書式どおり、ふだんは左から 189pt の位置に置く。一番長い行がそこから右端に
+    // 収まらないときは、その行が 1 行に収まるところまで左へずらす（それでも
+    // 収まらない長さなら左端から置き、折り返す）。測った幅と組んだ幅のわずかな差で
+    // 最後の 1 文字だけが次の行へ落ちないよう、1pt の余裕を見る。
+    let certifier-block = grid(
+      columns: (auto, auto),
       row-gutter: 5pt,
       grid.cell(colspan: 2)[（ #cert("architectClass") ）建築士（ #cert("architectRegistrar") ）登録 第#cert("architectNumber")号],
       h(2.85em), [氏#h(1em)名#h(1em)#cert("name")],
@@ -195,7 +199,11 @@
       ..if cert("phone") != "" {
         (h(2.85em), [電#h(1em)話#h(1em)#cert("phone")])
       },
-    ))
+    )
+    layout(size => {
+      let widest = measure(certifier-block).width
+      pad(left: calc.max(0pt, calc.min(189pt, size.width - widest - 1pt)), certifier-block)
+    })
 
     v(1pt)
     par(first-line-indent: (amount: 1em, all: true))[
