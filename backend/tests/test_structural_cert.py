@@ -586,13 +586,31 @@ def test_render_keeps_values_inside_the_narrow_floor_cell(value):
     assert all(line.box.x1 <= below.box.x0 for line in in_cell)
 
 
-def test_render_leaves_values_that_fit_their_cell_untouched():
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({"structure": "RC(WRC)+S(CFT)"}, "RC(WRC)+S(CFT)"),
+        # 値だけなら地上のマスに収まる（単位の「階」は次の行へ送れる）。
+        ({"floors_above": "PH1F+RF+M"}, "PH1F+RF+M"),
+    ],
+)
+def test_render_leaves_values_that_fit_their_cell_untouched(fields, expected):
+    pdf = structural_cert.render_pdf(sample_data(fields=fields), SAMPLE_CERTIFIER)
+    raw = "".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)
+
+    assert expected in raw
+
+
+def test_render_breaks_only_inside_latin_runs_of_an_overflowing_value():
     pdf = structural_cert.render_pdf(
-        sample_data(fields={"structure": "RC(WRC)+S(CFT)"}), SAMPLE_CERTIFIER
+        sample_data(fields={"floors_above": "３階（一部ＰＨ）ABCDEFGHIJ"}),
+        SAMPLE_CERTIFIER,
     )
     raw = "".join(page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages)
 
-    assert "RC(WRC)+S(CFT)" in raw
+    # 和文の部分には何も挟まない（禁則が効く）。欧文の綴りの中だけ折り返せる。
+    assert "３階（一部ＰＨ）" in raw
+    assert "A\u200bB" in raw
 
 
 def test_render_keeps_ordinary_numbers_copyable():

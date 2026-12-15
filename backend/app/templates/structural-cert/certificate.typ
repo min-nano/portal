@@ -129,10 +129,14 @@
 // 隣の「地下」へはみ出しうるため。収まる値には何も挟まないので、写した文字は
 // 元の値と一致する）。
 #let unit-cell(key, unit) = layout(size => {
+  // 単位の前は空白なので、単位だけなら次の行へ送れる。値そのものの幅で判断する。
   let value = field(key)
-  let plain = with-unit(value, unit)
-  if measure(plain).width <= size.width { plain } else {
-    with-unit(value.clusters().join(sym.zws), unit)
+  if measure([#value]).width <= size.width { with-unit(value, unit) } else {
+    // 挟むのは欧文の綴りの中だけ（和文の行頭・行末の禁則はそのまま効かせる）。
+    with-unit(
+      value.replace(regex("[!-~]+"), m => m.text.clusters().join(sym.zws)),
+      unit,
+    )
   }
 })
 
