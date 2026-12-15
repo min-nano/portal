@@ -364,7 +364,7 @@ def render_pdf(data: dict, certifier: dict) -> bytes:
     if pdf_tools.page_count(pdf_bytes) > 1:
         raise CertificateError(
             "入力が長すぎて、証明書が 1 枚に収まりません。"
-            "備考や所在地などを短くしてください。"
+            "長く書いた欄（証明者の設定を含む）を短くしてください。"
         )
     return pdf_bytes
 

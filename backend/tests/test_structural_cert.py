@@ -559,6 +559,26 @@ def test_render_refuses_values_too_long_for_one_page():
     assert "1 枚に収まりません" in str(excinfo.value)
 
 
+def test_render_wraps_shorter_runs_in_narrow_cells():
+    # 階数の欄は狭いので、12 文字からは折り返して隣の「地下」へはみ出さない。
+    value = "1(PH1F+RF-2026)"
+    page = page_of(
+        structural_cert.render_pdf(
+            sample_data(fields={"floors_above": value}), SAMPLE_CERTIFIER
+        )
+    )
+
+    below = page.line_equal("地下").box
+    floors = [
+        line
+        for line in page.lines
+        if line.text.startswith("1(") or line.text.startswith("RF")
+        or "PH" in line.text
+    ]
+    assert floors
+    assert all(line.box.x1 <= below.x0 for line in floors)
+
+
 def test_render_keeps_ordinary_numbers_copyable():
     # 電話番号や認定番号のような長さの綴りには、幅ゼロの空白を挟まない
     # （PDF から写した文字が元の値と一致するように）。

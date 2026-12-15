@@ -24,16 +24,25 @@
 #let mapping = json("/structural_cert_mapping.json")
 
 // 欧文の長い綴り（型番・URL など）は、行の途中で折り返せる所が無く、そのままだと
-// 欄からはみ出す。25 文字以上の綴り（ASCII の ! から ~ の並び）は、どの文字の間でも
-// 折り返せるようにする（幅ゼロの空白 U+200B を挟む。見た目は変わらない）。挟んだ
-// 空白は PDF の文字にも残るので、本文から読み戻すとき（pdf_tools）は空白として捨てる。
-// 電話番号や認定番号のような普通の値に挟むと、PDF から写した文字が元の値と一致しなく
-// なるので、それらより十分長い綴りだけにする（数字だけの欄に 25 文字も書くことはない）。
-#let breakable(value) = value.replace(
-  regex("[!-~]{25,}"),
+// 欄からはみ出す。長い綴り（ASCII の ! から ~ の並び）は、どの文字の間でも折り返せる
+// ようにする（幅ゼロの空白 U+200B を挟む。見た目は変わらない）。挟んだ空白は PDF の
+// 文字にも残るので、本文から読み戻すとき（pdf_tools）は空白として捨てる。
+// 挟み始める長さは欄の幅で変える。いちばん狭い欄（階数など）には 11 文字までしか
+// 収まらないので 12 文字から。広い欄（所在地・電話・認定番号など）は 25 文字からにして、
+// 電話番号や認定番号のような普通の値には挟まない（PDF から写した文字が元の値と一致する）。
+#let breakable(value, from: 25) = value.replace(
+  regex("[!-~]{" + str(from) + ",}"),
   m => m.text.clusters().join(sym.zws),
 )
-#let field(key) = breakable(fields.at(key, default: ""))
+// 狭い欄（数値と単位を並べる欄）。
+#let narrow-fields = (
+  "era_year", "month", "day", "building_area", "total_floor_area", "max_height",
+  "eaves_height", "floors_above", "floors_below", "structure", "structure_part",
+)
+#let field(key) = breakable(
+  fields.at(key, default: ""),
+  from: if key in narrow-fields { 12 } else { 25 },
+)
 #let cert(key) = breakable(certifier.at(key, default: ""))
 
 // --- 体裁 --------------------------------------------------------------------
@@ -132,10 +141,17 @@
 #let fitted(body, lines: 1) = layout(size => {
   let limit = lines * 10pt + (lines - 1) * row-gap + 0.5pt
   for s in (10pt, 9pt, 8pt) {
-    let sized = text(size: s, body)
+    // 行の間隔も字の大きさに合わせて詰める（間隔が 9pt のままだと高さがほとんど減らない）。
+    let sized = {
+      set text(size: s)
+      set par(leading: row-gap * (s / 10pt))
+      body
+    }
     if measure(block(width: size.width, sized)).height <= limit { return sized }
   }
-  text(size: 7pt, body)
+  set text(size: 7pt)
+  set par(leading: row-gap * 0.7)
+  body
 })
 
 // --- 本文 --------------------------------------------------------------------
