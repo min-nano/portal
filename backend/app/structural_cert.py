@@ -258,15 +258,23 @@ CERTIFIER_FIELDS = (
     {"key": "phone", "label": "電話", "max": 30, "optional": True},
 )
 
-# 登録番号は「第」「号」を雛形が添えるので、入力に含まれていたら外す
-# （「第第12345号号」と刷らないように）。
-_NUMBER_AFFIXES = re.compile(r"^第\s*|\s*号$")
+def _strip_number_affixes(text: str) -> str:
+    """登録番号の前後の「第」「号」を外す（雛形が添えるので「第第12345号号」と刷らない）。
+
+    正規表現（末尾の空白と「号」を探す式など）は空白の多い入力で後戻りが膨らむので、文字列の
+    操作だけで外す。
+    """
+    if text.startswith("第"):
+        text = text[1:].lstrip()
+    if text.endswith("号"):
+        text = text[:-1].rstrip()
+    return text
 
 
 def _certifier_value(definition: dict, value) -> str:
     text = "" if value is None else str(value).strip()
     if definition.get("number"):
-        text = _NUMBER_AFFIXES.sub("", text)
+        text = _strip_number_affixes(text)
     return text
 
 
