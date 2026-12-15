@@ -24,11 +24,10 @@ PROJECT_ID=<your-gcp-project-id>
 REGION=asia-northeast1
 
 # 必要な API を有効化
-# docs.googleapis.com は構造計算安全証明書 作成ツール（雛形の Google ドキュメントの
-# プレースホルダー置換）で使う。有効化を忘れると、スコープを正しく登録していても
-# 置換の呼び出しが HTTP 403（SERVICE_DISABLED）で失敗する。
+# docs.googleapis.com（Google Docs API）は使わない。以前は構造計算安全証明書 作成ツールが
+# 雛形の置換に使っていたが、今は証明書をサーバーで組版するので要らない（有効のままでも害はない）。
 gcloud services enable run.googleapis.com iamcredentials.googleapis.com \
-  drive.googleapis.com docs.googleapis.com firestore.googleapis.com \
+  drive.googleapis.com firestore.googleapis.com \
   cloudbuild.googleapis.com artifactregistry.googleapis.com \
   --project "$PROJECT_ID"
 
@@ -59,20 +58,20 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
    ```
    https://www.googleapis.com/auth/drive.readonly
    https://www.googleapis.com/auth/drive
-   https://www.googleapis.com/auth/documents
    ```
 
-   スコープの使い分けは次のとおりです。読むだけの操作は `drive.readonly` のトークン（`google_drive.delegated_session`）、書き込む操作は `drive` と `documents` をまとめたトークン（`delegated_write_session`）を取ります。
+   スコープの使い分けは次のとおりです。読むだけの操作は `drive.readonly` のトークン（`google_drive.delegated_session`）、書き込む操作は `drive` のトークン（`delegated_write_session`）を取ります。
 
    | スコープ | 使う場面 |
    | --- | --- |
    | `drive.readonly` | 選ばれたファイルの確認と雛形の取得、編集する PDF の読み込み、ファイル選択ダイアログに出す一覧（現況検査レポート作成ツールはこれだけで完結） |
    | `drive` | PDF の Drive への保存（構造計算安全証明書・面材張り大壁の計算書に共通）。メールの取り込みツールの、書き出し先に選んだフォルダの確認（`drive` だけのセッションで行う） |
-   | `documents` | 構造計算安全証明書の雛形（Google ドキュメント）のプレースホルダー置換 |
 
-   ※ 書き込みスコープは代理するユーザー本人の権限の範囲でしか効きません（本人が書けない場所へは保存できません）。PDF を保存するツールも、メールの取り込みツールの書き出し先のフォルダの指定も使わない場合は、`drive.readonly` だけの登録で構いません。**PDF を Drive へ保存するツール（構造計算安全証明書・面材張り大壁）を使うなら、`drive` と `documents` の両方を登録してください。** 書き込み用のトークンは 2 つのスコープをまとめて取るため（`google_drive.delegated_write_session`）、片方だけでは面材張り大壁の保存も失敗します（`documents` を実際に使うのは証明書の雛形の置換だけです）。
+   ※ 書き込みスコープは代理するユーザー本人の権限の範囲でしか効きません（本人が書けない場所へは保存できません）。PDF を保存するツールも、メールの取り込みツールの書き出し先のフォルダの指定も使わない場合は、`drive.readonly` だけの登録で構いません。**PDF を Drive へ保存するツール（構造計算安全証明書・面材張り大壁）を使うなら、`drive` も登録してください。**
 
-   **スコープを登録したのに HTTP 403 になる場合**: スコープ不足ではなく、GCP プロジェクトで API 自体が有効になっていない（`SERVICE_DISABLED`）ことがあります。特に Google Docs API は有効化を忘れやすいので、「2. GCP プロジェクト」の `gcloud services enable` に `docs.googleapis.com` が含まれているか確認してください。画面に出るエラーには Google からの応答がそのまま添えられるので、そちらでどちらの原因かを判別できます。
+   **`documents` スコープは要りません。** 以前は構造計算安全証明書の雛形（Google ドキュメント）の置換に使っていましたが、今は証明書をサーバーで組版するため、どのツールも要求しません。すでに登録してある場合は、そのままでも害はありません（要求しないスコープは使われません）。
+
+   **スコープを登録したのに HTTP 403 になる場合**: スコープ不足ではなく、GCP プロジェクトで API 自体が有効になっていない（`SERVICE_DISABLED`）ことがあります。「2. GCP プロジェクト」の `gcloud services enable` に `drive.googleapis.com` が含まれているか確認してください。画面に出るエラーには Google からの応答がそのまま添えられるので、そちらでどちらの原因かを判別できます。
 
 ## 4. Drive のファイル選択（設定不要）
 
@@ -123,7 +122,7 @@ preview-channels/pr-29/tool_settings/excel-report-formatter
 | ツール | キー |
 | --- | --- |
 | `excel-report-formatter` | `template_folder_id` / `template_file_name` |
-| `structural-cert-formatter` | `template_folder_id` / `template_file_name`（Google ドキュメントの雛形） |
+| `structural-cert-formatter` | `certifier`（証明書の右上に刷る証明者。[ツールの説明](tools/structural-cert-formatter.md#証明者の設定)）。以前の雛形の設定（`template_folder_id` / `template_file_name`）が残っていても使わない |
 | `timber-panel-shear-calculator` | （なし。雛形を使わないので共有設定を持たない） |
 
 **未設定のときは development** を指し、本番を指すのは `SETTINGS_CHANNEL_PATH=static-channels/production` を明示的に設定した Cloud Run サービスだけです。環境変数の設定漏れ・ローカル開発・壊れたワークフローのいずれからも本番データに到達できないため、設定ミスの症状は必ず「設定が空に見える」であり、「本番を汚す」は起こりません。

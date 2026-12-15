@@ -7,11 +7,10 @@
 """
 
 import json
-import re
 
 import pytest
 
-from app import google_docs, google_drive
+from app import google_drive
 from app.google_drive import DriveError
 
 
@@ -125,59 +124,8 @@ def test_delegated_credentials_are_reused_per_user_and_scope(monkeypatch):
         "a@example.co.jp",
     ]
     assert made[0][0] != made[2][0]  # 読み取りと書き込みは別の資格情報
-
-
-# --- Docs --------------------------------------------------------------------
-
-def test_docs_403_points_at_api_enablement_and_quotes_google(monkeypatch):
-    class FakeSession:
-        def post(self, url, json=None):
-            return FakeResponse(403, SERVICE_DISABLED)
-
-    with pytest.raises(DriveError) as excinfo:
-        google_docs.replace_all_text(FakeSession(), "doc-1", {"{{a}}": "b"})
-
-    message = str(excinfo.value)
-    # 利用者がそのまま使える名前（有効化するサービス ID と登録するスコープ）が
-    # 案内に出ていること。ホスト名だけの部分一致で確かめると、URL の検証を
-    # している箇所と見分けが付かず CodeQL に誤検知されるため、前後の文言まで
-    # 含めて確認する。
-    assert re.search(r"Google Docs API \(docs\.googleapis\.com\) が有効", message)
-    assert re.search(r"auth/documents\) が登録", message)
-    assert "has not been used in project" in message
-
-
-def test_docs_replace_returns_occurrence_counts():
-    class FakeSession:
-        def post(self, url, json=None):
-            requests = json["requests"]
-            assert [r["replaceAllText"]["containsText"]["text"] for r in requests] == [
-                "{{a}}",
-                "{{b}}",
-            ]
-            return FakeResponse(
-                200,
-                {
-                    "replies": [
-                        {"replaceAllText": {"occurrencesChanged": 2}},
-                        {"replaceAllText": {}},
-                    ]
-                },
-            )
-
-    counts = google_docs.replace_all_text(FakeSession(), "doc-1", {"{{a}}": "x", "{{b}}": ""})
-
-    # 置換が起きなかったプレースホルダーは 0 件として扱う（呼び出し側が
-    # 「雛形に記入欄が無い」と気づけるようにするため）。
-    assert counts == {"{{a}}": 2, "{{b}}": 0}
-
-
-def test_docs_replace_with_no_placeholders_makes_no_request():
-    class FakeSession:
-        def post(self, url, json=None):
-            raise AssertionError("空の置換表で API を呼んではいけない")
-
-    assert google_docs.replace_all_text(FakeSession(), "doc-1", {}) == {}
+    # 書き込みに要るのは Drive だけ（Google ドキュメントのスコープは使わない）。
+    assert made[2][0] == (google_drive.DRIVE_SCOPE,)
 
 
 # --- 書き出し（export） -------------------------------------------------------

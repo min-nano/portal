@@ -7,7 +7,7 @@ Drive・共有設定・認証を偽物に差し替え、ルートハンドラの
 import pytest
 from fastapi.testclient import TestClient
 
-from app import google_docs, google_drive, main, settings_store
+from app import google_drive, main, settings_store
 from app.clerk_auth import User
 from app.google_drive import DriveError
 from tests.util import make_template_bytes
@@ -23,9 +23,22 @@ GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
 FOLDER_MIME = "application/vnd.google-apps.folder"
 PDF_MIME = "application/pdf"
 
+# 証明書ツールの証明者（共有設定）。見本の値で、実在の人・登録番号ではない。
+SAMPLE_CERTIFIER = {
+    "architectClass": "二級",
+    "architectRegistrar": "東京都知事",
+    "architectNumber": "00000",
+    "name": "見本 太郎",
+    "officeClass": "二級",
+    "officePrefecture": "東京都",
+    "officeNumber": "00000",
+    "officeAddress": "東京都千代田区見本町一丁目2番3号",
+    "phone": "03 (0000) 0000番",
+}
+
 
 class FakeDrive:
-    """Drive・Docs と共有設定の代役。テストから状態を注入・観測する。"""
+    """Drive と共有設定の代役。テストから状態を注入・観測する。"""
 
     def __init__(self):
         self.settings = {}  # tool 名 -> 設定 dict
@@ -37,16 +50,13 @@ class FakeDrive:
         self.delegated_emails = []  # 読み取り代理セッションを要求されたメール
         self.write_emails = []  # 書き込み代理セッションを要求されたメール
 
-        # 構造計算安全証明書ツール用。
+        # Drive 上の雛形（Google ドキュメント）と、PDF の保存。
         self.doc_template = None  # find_latest_file が返すメタデータ
-        self.export_bytes = b""  # Google ドキュメントの PDF 書き出し結果
+        self.export_bytes = b""  # Google ドキュメントの書き出し結果
         self.download_bytes = b""  # download_file が返すバイト列
-        self.replace_counts = None  # replace_all_text の戻り値（None なら全件 1）
-        self.copies = []  # (元 file_id, 複製名)
         self.deleted = []  # 完全削除された file_id
         self.created = []  # (folder_id, name, bytes, mime)
         self.updated = []  # (file_id, bytes, mime)
-        self.replaced = []  # replace_all_text に渡された置換表
         self.exports = []  # export_file に渡された (file_id, mime)
 
     def configure_template(self, folder_id="folder-1", file_name="雛形.xlsx"):
@@ -57,37 +67,22 @@ class FakeDrive:
         if self.template_bytes is None:
             self.template_bytes = make_template_bytes()
 
-    def configure_certificate(
-        self,
-        folder_id="doc-folder",
-        file_name="安全証明書 雛形",
-        save_folder_id="out-folder",
-        export_bytes=None,
-    ):
-        """雛形（Google ドキュメント）を設定済みにする。
+    def configure_certificate(self, certifier=None, save_folder_id="out-folder"):
+        """証明書ツールの証明者を設定済みにする。
 
         新規保存の保存先は設定ではなく保存時にファイル選択ダイアログで選ばれるため、
         テストからその ID を渡せるよう、選ばれたことにするフォルダの
         メタデータもここで用意する。
         """
-        settings = {}
-        if folder_id and file_name:
-            settings["template_folder_id"] = folder_id
-            settings["template_file_name"] = file_name
-        self.settings[CERT_TOOL] = settings
+        self.settings[CERT_TOOL] = {
+            "certifier": dict(SAMPLE_CERTIFIER if certifier is None else certifier)
+        }
         if save_folder_id:
             self.metadata[save_folder_id] = {
                 "id": save_folder_id,
                 "name": "証明書",
                 "mimeType": FOLDER_MIME,
             }
-        self.doc_template = {
-            "id": "template-doc",
-            "name": file_name,
-            "mimeType": GOOGLE_DOC_MIME,
-        }
-        if export_bytes is not None:
-            self.export_bytes = export_bytes
 
 
 @pytest.fixture
@@ -137,7 +132,7 @@ def drive(monkeypatch):
 
     monkeypatch.setattr(google_drive, "get_file_metadata", get_file_metadata)
 
-    # --- 構造計算安全証明書ツールが使う Drive / Docs 操作 -------------------
+    # --- 雛形の Google ドキュメントの読み出しと、PDF の保存 -----------------
 
     def delegated_write_session(email):
         fake.write_emails.append(email)
@@ -157,11 +152,6 @@ def drive(monkeypatch):
 
     monkeypatch.setattr(google_drive, "find_latest_file", find_latest_file)
 
-    def copy_file(session, file_id, name):
-        fake.copies.append((file_id, name))
-        return {"id": f"copy-of-{file_id}", "name": name}
-
-    monkeypatch.setattr(google_drive, "copy_file", copy_file)
     def export_file(session, fid, mime, context="PDF への書き出し"):
         fake.exports.append((fid, mime))
         return fake.export_bytes
@@ -198,13 +188,6 @@ def drive(monkeypatch):
 
     monkeypatch.setattr(google_drive, "update_file_content", update_file_content)
 
-    def replace_all_text(session, document_id, replacements):
-        fake.replaced.append(replacements)
-        if fake.replace_counts is not None:
-            return fake.replace_counts
-        return {placeholder: 1 for placeholder in replacements}
-
-    monkeypatch.setattr(google_docs, "replace_all_text", replace_all_text)
     return fake
 
 

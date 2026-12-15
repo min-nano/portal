@@ -1,33 +1,45 @@
 """構造計算によって建築物の安全性を確かめた旨の証明書（第四号書式）の生成と解析。
 
-雛形は Google ドキュメント（記入欄は {{…}} のプレースホルダー）で、生成は
-次の 3 段階に分かれる。Drive / Docs API を叩く部分は main.py 側にあり、
-このモジュールは雛形と PDF のバイト列だけを扱う純粋なロジックにしてある。
+証明書の体裁は、リポジトリの Typst の雛形（templates/structural-cert/
+certificate.typ）が持つ。生成はその雛形にフォーム入力と証明者を渡して組版し、
+再編集のためフォーム入力そのものを PDF の文書情報へ埋める（build_pdf）。
+選んだ選択肢の印（番号を囲む ○・□ の中のレ点）も雛形が描く。Drive への保存は
+ツールのルート（tools/structural_cert_formatter.py）が行い、ここは PDF の
+バイト列だけを扱う純粋なロジックにしてある。
 
-  1. build_replacements() … フォーム入力から「プレースホルダー → 実データ」を作る
-  2. （Docs API で置換し、PDF へ書き出す）
-  3. finalize_pdf() ……… 書き出した PDF の該当する選択肢に ○ を描き、
-                          再編集のためフォーム入力そのものを文書情報へ埋める
+証明者（証明書の右上に刷る建築士と建築士事務所）は、個人名・登録番号・電話番号
+が入るためリポジトリには置かず、ツールの共有設定（Firestore）に持つ。ここには
+その項目の定義と検証がある（normalize_certifier）。
 
 編集機能（PDF を読み込んでフォームへ戻す）は parse_pdf() が担当する。
-本ツールが作った PDF なら文書情報から完全に復元でき、そうでない PDF でも
-本文のレイアウトから可能な範囲を推定する（推定値は warnings で通知する）。
+本ツールが作った PDF なら文書情報から完全に復元でき、そうでない PDF（以前の
+Google ドキュメントの雛形から作ったものなど）でも本文のレイアウトから可能な
+範囲を推定する（推定値は warnings で通知する）。
 
-雛形のレイアウト（プレースホルダー名・選択肢の位置・解析ルール）は
-structural_cert_mapping.json に切り出しており、フォーマットが改訂された
-場合は原則 JSON を編集するだけで追従できる。
+記入欄・選択肢の定義、選択肢の文言、本文から読み戻すときの規則は
+structural_cert_mapping.json に切り出してある（画面のフォームも Typst の雛形も
+そこを読む）。
 """
 
 import json
 import os
 import re
 
+import typst
+
 from . import pdf_tools, portal_sdk
 from .errors import PortalError
 from .pdf_tools import Box
 
-_MAPPING_PATH = os.path.join(os.path.dirname(__file__), "structural_cert_mapping.json")
+_APP_DIR = os.path.dirname(__file__)
+_MAPPING_PATH = os.path.join(_APP_DIR, "structural_cert_mapping.json")
 _MAPPING = None
+
+# Typst の雛形。組版の根（root）は app/ で、雛形は root からの絶対パス
+# （/structural_cert_mapping.json）でマッピングを読む。
+_TEMPLATE_PATH = os.path.join(_APP_DIR, "templates", "structural-cert", "certificate.typ")
+# 組版に使うフォントは同梱のものだけ（実行環境のフォントに左右されないように）。
+_FONTS_DIR = os.path.join(_APP_DIR, "fonts")
 
 DEFAULT_FILE_NAME = "構造計算安全証明書.pdf"
 
@@ -42,7 +54,7 @@ class CertificateError(PortalError):
 def load_mapping() -> dict:
     """マッピング定義を読み込む（プロセス内でキャッシュ）。
 
-    アンカーと解析ルールのラベルは、雛形の見た目どおりに書けるよう
+    アンカーと解析ルールのラベルは、証明書の見た目どおりに書けるよう
     読み込み時に正規化しておく。
     """
     global _MAPPING
@@ -209,40 +221,6 @@ def validate(data: dict):
         raise CertificateError("次の項目を入力してください: " + "、".join(missing))
 
 
-def build_replacements(data: dict) -> dict:
-    """雛形のプレースホルダー → 実データの対応表を作る。
-
-    値が空の欄も対象にする（置換しないとプレースホルダーがそのまま
-    証明書に印字されてしまうため）。
-    """
-    replacements = {}
-    for key, definition in _field_definitions().items():
-        value = data["fields"].get(key, "")
-        for placeholder in definition["placeholders"]:
-            replacements[placeholder] = value
-    return replacements
-
-
-def missing_placeholder_warnings(counts: dict, data: dict) -> list[str]:
-    """雛形の中に見つからなかったプレースホルダーを警告文にする。
-
-    値を入力したのに置換が 1 件も起きなかった欄は、その内容が証明書に
-    載っていない（雛形が改訂された）ということなので、黙って成功させない。
-    """
-    warnings = []
-    for key, definition in _field_definitions().items():
-        if not data["fields"].get(key):
-            continue
-        if any(counts.get(p, 0) > 0 for p in definition["placeholders"]):
-            continue
-        warnings.append(
-            f"雛形に「{definition['label']}」の記入欄"
-            f"（{definition['placeholders'][0]}）が見つからなかったため、"
-            "入力内容が反映されていません。"
-        )
-    return warnings
-
-
 def default_file_name(data: dict) -> str:
     """建築物の名称から既定のファイル名を組み立てる。"""
     return portal_sdk.build_file_name(
@@ -255,85 +233,145 @@ def ensure_pdf_extension(name: str) -> str:
     return portal_sdk.ensure_file_name(name, DEFAULT_FILE_NAME)
 
 
-# --- ○ の描き込み -----------------------------------------------------------
+# --- 証明者（ツールの共有設定） ---------------------------------------------
+#
+# 証明書の右上に刷る建築士と建築士事務所。共有設定の "certifier" に、下の
+# キーそのままの dict で持つ。画面の設定ダイアログ（overlay.html）も同じキーを使う。
+
+CERTIFIER_SETTINGS_KEY = "certifier"
+
+# 建築士・建築士事務所の種別（建築士法の一級・二級・木造）。
+ARCHITECT_CLASSES = ("一級", "二級", "木造")
+
+# key: 共有設定と API のキー / label: 利用者に見せる名前 / max: 文字数の上限 /
+# classes: 選べる値（種別） / number: 「第…号」の番号（前後の「第」「号」は外す） /
+# optional: 空でもよい
+CERTIFIER_FIELDS = (
+    {"key": "architectClass", "label": "建築士の種別", "classes": ARCHITECT_CLASSES},
+    {"key": "architectRegistrar", "label": "建築士の登録先", "max": 20},
+    {"key": "architectNumber", "label": "建築士の登録番号", "max": 20, "number": True},
+    {"key": "name", "label": "氏名", "max": 40},
+    {"key": "officeClass", "label": "建築士事務所の種別", "classes": ARCHITECT_CLASSES},
+    {"key": "officePrefecture", "label": "建築士事務所の登録先（都道府県）", "max": 10},
+    {"key": "officeNumber", "label": "建築士事務所の登録番号", "max": 20, "number": True},
+    {"key": "officeAddress", "label": "建築士事務所の所在地", "max": 100},
+    {"key": "phone", "label": "電話", "max": 30, "optional": True},
+)
+
+# 登録番号は「第」「号」を雛形が添えるので、入力に含まれていたら外す
+# （「第第12345号号」と刷らないように）。
+_NUMBER_AFFIXES = re.compile(r"^第\s*|\s*号$")
 
 
-def _selected_options(data: dict) -> list[tuple[dict, dict]]:
-    selected = []
-    for key, group in _choice_definitions().items():
-        value = data["choices"].get(key)
-        if not value:
-            continue
-        for option in group["options"]:
-            if option["value"] == value:
-                selected.append((group, option))
-    return selected
+def _certifier_value(definition: dict, value) -> str:
+    text = "" if value is None else str(value).strip()
+    if definition.get("number"):
+        text = _NUMBER_AFFIXES.sub("", text)
+    return text
 
 
-def _locate_anchor(pages: list, group: dict, option: dict) -> tuple[int, Box]:
-    """選択肢の印を付ける文字（番号や □）の位置を探す。"""
-    hits = []
-    for page in pages:
-        for line, start in page.find(option["anchor"]):
-            hits.append((page.index, line.box_for(start, option.get("mark_length", 1))))
-    if not hits:
-        raise CertificateError(
-            f"雛形の中に「{group['label']}」の選択肢「{option['label']}」が"
-            "見つかりませんでした。雛形のレイアウトが変わった可能性があります"
-            "（backend/app/structural_cert_mapping.json の anchor を確認してください）。",
-            409,
-        )
-    if len(hits) > 1:
-        raise CertificateError(
-            f"「{group['label']}」の選択肢「{option['label']}」が雛形の中で"
-            "複数見つかったため、○ を付ける位置を決められませんでした"
-            "（structural_cert_mapping.json の anchor をより長い文字列にしてください）。",
-            409,
-        )
-    return hits[0]
+def normalize_certifier(raw) -> dict:
+    """設定ダイアログから届いた証明者を整え、確かめる（PUT /certifier）。
 
-
-def _mark_box(option: dict, anchor_box: Box) -> tuple[str, Box]:
-    """選択肢の印の種類と、その外接矩形を決める。
-
-    番号は正円で囲む（文字の外接矩形は縦横比が 1 ではないため、そのまま
-    楕円にすると横長に見える）。□ はレ点を中に入れる。
-
-    どちらも、文字の外接矩形をそのまま使うと印が下にずれる。矩形は
-    ディセンダの分だけ下に広い一方、数字も □ もその領域を使わないためで、
-    字面の中心へ持ち上げてから印を作る（lift_ratio を参照）。
+    文字列の前後の空白を落とし、未知のキーは捨てる。足りない項目・長すぎる
+    項目・選べない種別があれば、まとめて 400 で返す。
     """
-    mark = load_mapping()["mark"]
-    lift = anchor_box.height * mark["lift_ratio"]
-    box = Box(
-        anchor_box.x0, anchor_box.y0 + lift, anchor_box.x1, anchor_box.y1 + lift
-    )
+    raw = raw if isinstance(raw, dict) else {}
+    certifier = {}
+    missing = []
+    problems = []
+    for definition in CERTIFIER_FIELDS:
+        value = _certifier_value(definition, raw.get(definition["key"]))
+        certifier[definition["key"]] = value
+        if not value:
+            if not definition.get("optional"):
+                missing.append(definition["label"])
+        elif "classes" in definition and value not in definition["classes"]:
+            problems.append(
+                f"{definition['label']}は「" + "」「".join(definition["classes"]) + "」から選んでください。"
+            )
+        elif "max" in definition and len(value) > definition["max"]:
+            problems.append(f"{definition['label']}は {definition['max']} 文字までにしてください。")
+    if missing:
+        problems.insert(0, "次の項目を入力してください: " + "、".join(missing))
+    if problems:
+        raise CertificateError(" ".join(problems))
+    return certifier
 
-    kind = option.get("mark", pdf_tools.CIRCLE)
-    if kind == pdf_tools.CHECK:
-        padding = mark["check_padding"]
-        return kind, Box(
-            box.x0 - padding, box.y0 - padding, box.x1 + padding, box.y1 + padding
+
+def stored_certifier(settings: dict) -> dict | None:
+    """共有設定にある証明者。必須の項目が揃っていなければ（未設定なら）None。"""
+    stored = settings.get(CERTIFIER_SETTINGS_KEY)
+    try:
+        return normalize_certifier(stored) if isinstance(stored, dict) else None
+    except CertificateError:
+        return None
+
+
+def certifier_status(settings: dict) -> dict:
+    """設定の状態（GET /certifier の応答）。未設定でも失敗にはしない。
+
+    未設定のときも、途中まで入っている値はダイアログの初期値として返す。
+    """
+    certifier = stored_certifier(settings)
+    if certifier is not None:
+        return {"configured": True, "certifier": certifier}
+    stored = settings.get(CERTIFIER_SETTINGS_KEY)
+    stored = stored if isinstance(stored, dict) else {}
+    return {
+        "configured": False,
+        "certifier": {
+            d["key"]: _certifier_value(d, stored.get(d["key"])) for d in CERTIFIER_FIELDS
+        },
+    }
+
+
+def require_certifier(settings: dict) -> dict:
+    """証明書を作るための証明者。未設定なら 409 で止める。"""
+    certifier = stored_certifier(settings)
+    if certifier is None:
+        raise CertificateError(
+            "証明者（建築士・建築士事務所）が未設定です。画面のタイトル右の"
+            "「証明者」の「設定」から入力してください。",
+            409,
         )
-    return kind, pdf_tools.square_around(box, mark["circle_padding"])
+    return certifier
 
 
-def finalize_pdf(pdf_bytes: bytes, data: dict) -> bytes:
-    """書き出した PDF に印を描き込み、フォーム入力を文書情報へ埋め込む。"""
-    mapping = load_mapping()
-    pages = pdf_tools.read_layout(pdf_bytes)
+# --- 組版（Typst） ------------------------------------------------------------
 
-    marks: dict[int, list[tuple]] = {}
-    for group, option in _selected_options(data):
-        page_index, anchor_box = _locate_anchor(pages, group, option)
-        marks.setdefault(page_index, []).append(_mark_box(option, anchor_box))
 
-    # 再編集のためにフォーム入力そのものを残す。ensure_ascii=True のままにして
-    # 文書情報が ASCII に収まるようにし、PDF の文字コードの差異を避ける。
-    metadata = {mapping["metadata_key"]: json.dumps(data, sort_keys=True)}
-    return pdf_tools.stamp_marks(
-        pdf_bytes, marks, line_width=mapping["mark"]["line_width"], metadata=metadata
+def render_pdf(data: dict, certifier: dict) -> bytes:
+    """フォーム入力と証明者から、証明書の PDF を組版する（文書情報は付けない）。
+
+    雛形へは 1 つの JSON（sys.inputs.data）として渡す。値は雛形の側で文字列の
+    まま差し込まれ、Typst のマークアップとしては解釈されない。
+    """
+    payload = {
+        "fields": data["fields"],
+        "choices": data["choices"],
+        "certifier": certifier,
+    }
+    return typst.compile(
+        _TEMPLATE_PATH,
+        root=_APP_DIR,
+        font_paths=[_FONTS_DIR],
+        ignore_system_fonts=True,
+        sys_inputs={"data": json.dumps(payload, ensure_ascii=False)},
     )
+
+
+def build_pdf(data: dict, certifier: dict) -> bytes:
+    """証明書の PDF を作り、再編集のためフォーム入力を文書情報へ埋め込む。"""
+    # ensure_ascii=True のままにして文書情報が ASCII に収まるようにし、PDF の
+    # 文字コードの差異を避ける。
+    metadata = {load_mapping()["metadata_key"]: json.dumps(data, sort_keys=True)}
+    return pdf_tools.with_metadata(render_pdf(data, certifier), metadata)
+
+
+def blank_pdf(certifier: dict) -> bytes:
+    """何も記入していない証明書（証明者だけ入れたもの）。画面のプレビュー用。"""
+    return render_pdf(_empty_data(), certifier)
 
 
 # --- PDF の解析（編集機能） -------------------------------------------------
@@ -426,7 +464,8 @@ def _detect_choices(pages: list, data: dict, warnings: list):
         for option in group["options"]:
             for page in pages:
                 for line, start in page.find(option["anchor"]):
-                    anchor_box = line.box_for(start, option.get("mark_length", 1))
+                    # 印の付く文字（番号・□）は anchor の先頭の 1 文字。
+                    anchor_box = line.box_for(start, 1)
                     for curve in page.curves:
                         if _is_mark_on(curve, anchor_box):
                             found.append(option["value"])

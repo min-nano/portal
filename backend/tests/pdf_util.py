@@ -1,8 +1,10 @@
 """テスト用の PDF 組み立てヘルパー。
 
-証明書の雛形（Google ドキュメントから書き出した PDF）はリポジトリに
-同梱しない（個人名・登録番号が入るため）ので、テストでは雛形と同じ
-レイアウトを持つ最小限の PDF をその場で組み立てて使う。
+以前の証明書は Google ドキュメントの雛形から書き出した PDF で、その PDF を
+読み戻す経路（本文のレイアウトからの推定）は今も残している。雛形そのものは
+リポジトリに同梱しない（個人名・登録番号が入るため）ので、テストでは同じ
+レイアウトを持つ最小限の PDF をその場で組み立て、選んだ選択肢には当時と
+同じく ○ とレ点の図形を重ねて使う。
 
 日本語のフォントを同梱せずに日本語のテキストを「抽出できる」PDF を作る
 ため、標準 14 フォント（Helvetica）に ToUnicode CMap を付けて、バイト
@@ -59,10 +61,12 @@ def make_pdf(
     page_width: float = 595.0,
     page_height: float = 842.0,
     font_size: float = FONT_SIZE,
+    drawing: str = "",
 ) -> bytes:
     """(テキスト, x, y) の並びから 1 ページの PDF を作る。
 
-    x, y はそのテキストの左下（ベースライン）の座標。
+    x, y はそのテキストの左下（ベースライン）の座標。drawing は、文字の
+    あとに描く図形（内容ストリームの断片。circle_ops / check_ops）。
     """
     chars = []
     for text, _x, _y in lines:
@@ -79,7 +83,7 @@ def make_pdf(
         content_parts.append(
             f"BT /F1 {font_size:.2f} Tf {x:.2f} {y:.2f} Td <{hex_text}> Tj ET\n"
         )
-    content = "".join(content_parts).encode("ascii")
+    content = ("".join(content_parts) + drawing).encode("ascii")
 
     first_code = min(code_by_char.values()) if code_by_char else 33
     last_code = max(code_by_char.values()) if code_by_char else 33
@@ -131,7 +135,7 @@ SAMPLE_FIELDS = {
     "month": "8",
     "day": "10",
     "client_name": "株式会社サンプル",
-    "building_address": "神奈川県相模原市緑区青山1766番地6",
+    "building_address": "東京都千代田区見本町一丁目2番3号",
     "building_name": "サンプル邸",
     "building_use": "一戸建ての住宅",
     "building_area": "62.10",
@@ -210,15 +214,73 @@ def certificate_lines(fields: dict | None = None) -> list[tuple]:
     ]
 
 
-def make_certificate_pdf(fields: dict | None = None) -> bytes:
-    """記入済みの証明書と同じレイアウトの PDF を組み立てる（○ は未記入）。"""
-    return make_pdf(certificate_lines(fields))
+# --- 選択肢の印（以前の証明書が重ねていた ○ とレ点） ------------------------
+
+# 楕円を 4 本の 3 次ベジェ曲線で近似するときの制御点の比率。
+_KAPPA = 0.5522847498
 
 
-def make_template_pdf() -> bytes:
-    """プレースホルダーが残ったままの雛形 PDF（未置換）を組み立てる。"""
-    return make_pdf(
-        certificate_lines(
-            {key: "{{" + key + "}}" for key in SAMPLE_FIELDS if key != "other_calc_type"}
-        )
+def circle_ops(box) -> str:
+    """box（pdf_tools.Box）に内接する楕円を描く内容ストリームの断片。"""
+    cx = (box.x0 + box.x1) / 2
+    cy = (box.y0 + box.y1) / 2
+    rx = box.width / 2
+    ry = box.height / 2
+    ox = rx * _KAPPA
+    oy = ry * _KAPPA
+    return (
+        "q 0 0 0 RG 0.90 w\n"
+        f"{cx + rx:.2f} {cy:.2f} m\n"
+        f"{cx + rx:.2f} {cy + oy:.2f} {cx + ox:.2f} {cy + ry:.2f} {cx:.2f} {cy + ry:.2f} c\n"
+        f"{cx - ox:.2f} {cy + ry:.2f} {cx - rx:.2f} {cy + oy:.2f} {cx - rx:.2f} {cy:.2f} c\n"
+        f"{cx - rx:.2f} {cy - oy:.2f} {cx - ox:.2f} {cy - ry:.2f} {cx:.2f} {cy - ry:.2f} c\n"
+        f"{cx + ox:.2f} {cy - ry:.2f} {cx + rx:.2f} {cy - oy:.2f} {cx + rx:.2f} {cy:.2f} c\n"
+        "S Q\n"
     )
+
+
+def check_ops(box) -> str:
+    """box の中にレ点（2 画の折れ線）を描く内容ストリームの断片。"""
+    x, y, w, h = box.x0, box.y0, box.width, box.height
+    return (
+        "q 0 0 0 RG 1.00 w\n"
+        f"{x + w * 0.20:.2f} {y + h * 0.52:.2f} m\n"
+        f"{x + w * 0.42:.2f} {y + h * 0.22:.2f} l\n"
+        f"{x + w * 0.86:.2f} {y + h * 0.88:.2f} l\n"
+        "S Q\n"
+    )
+
+
+def mark_ops(lines: list[tuple], choices: dict) -> str:
+    """選ばれた選択肢の印を、以前の証明書と同じ位置（anchor の先頭の文字）に描く。"""
+    # 循環 import を避けるため、ここで読み込む（app は pdf_util に依存しない）。
+    from app import pdf_tools, structural_cert
+
+    page = pdf_tools.read_layout(make_pdf(lines))[0]
+    ops = []
+    for group in structural_cert.load_mapping()["choice_groups"]:
+        for option in group["options"]:
+            if choices.get(group["key"]) != option["value"]:
+                continue
+            line, start = page.find(option["anchor"])[0]
+            char = line.box_for(start, 1)
+            if option["anchor"].startswith("□"):
+                ops.append(check_ops(char))
+            else:
+                half = max(char.width, char.height) / 2 + 1.4
+                cx = (char.x0 + char.x1) / 2
+                cy = (char.y0 + char.y1) / 2
+                ops.append(
+                    circle_ops(pdf_tools.Box(cx - half, cy - half, cx + half, cy + half))
+                )
+    return "".join(ops)
+
+
+def make_certificate_pdf(fields: dict | None = None, choices: dict | None = None) -> bytes:
+    """以前の雛形から作った証明書と同じレイアウトの PDF を組み立てる。
+
+    choices を渡すと、選んだ選択肢に ○（番号）とレ点（□）を重ねる。
+    """
+    lines = certificate_lines(fields)
+    drawing = mark_ops(lines, choices) if choices else ""
+    return make_pdf(lines, drawing=drawing)

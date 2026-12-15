@@ -204,14 +204,13 @@ backend/                      # Cloud Run サービス (FastAPI)
   app/google_drive.py         # 代理トークン・Drive API
   app/doc_text.py             # Google ドキュメントの HTML 書き出しを、段落ごとに 1 行のテキストに
   app/microsoft_graph.py      # Microsoft Graph（アプリの権限。Google の ID トークンでシークレットなしにトークンを得る。予定と、オンライン会議の自動レコーディング）
-  app/google_docs.py          # Docs API（雛形のプレースホルダー置換）
   app/settings_store.py       # 共有設定（Firestore）
   app/site_settings.py        # ポータルの名前とロゴ（/api/site。ロゴの確かめと base64 での保存）
   app/excel_report.py         # Excel 生成（書き込み位置は mapping.json）
   app/mapping.json            # セルマッピング（単一の情報源）
-  app/structural_cert.py      # 証明書の生成・PDF 解析
-  app/structural_cert_mapping.json  # 証明書の雛形マッピング（単一の情報源）
-  app/pdf_tools.py            # PDF の文字座標取得と ○ の描き込み
+  app/structural_cert.py      # 証明書の組版（Typst）・証明者の設定・PDF 解析
+  app/structural_cert_mapping.json  # 証明書の記入欄・選択肢・読み戻しの規則（単一の情報源）
+  app/pdf_tools.py            # PDF の文字・図形の座標取得と文書情報の読み書き
   app/nail_core.py            # 計算（唯一の実装＝wasm）を呼ぶ薄い口
   app/panel_shear.py          # 計算書 PDF の組み立てと読み戻し・保存時の突き合わせ
   app/pdf_write.py            # 日本語まじりの PDF を組み立てる最小限のライター
@@ -220,7 +219,8 @@ backend/                      # Cloud Run サービス (FastAPI)
   app/xlsx_fill.py            # xlsx を壊さずに指定セルだけ書き換える最小限のエディタ
   app/xlsx_preview.py         # Excel の雛形を、プレビューの表（シートごとの JSON）にする
   app/templates/wall-quantity/  # 配布物の表計算ツールとその出所（source.json）
-  app/fonts/                  # 計算書 PDF に埋め込む日本語フォント（Noto Sans JP, OFL 1.1）
+  app/templates/structural-cert/  # 構造計算安全証明書の Typst 雛形（certificate.typ）
+  app/fonts/                  # PDF に埋め込む日本語フォント（OFL 1.1）。計算書は Noto Sans JP、構造計算安全証明書は Noto Serif JP
   app/wasm/                   # core/ をビルドした .wasm の置き場（コミットしない）
   .gcloudignore               # Cloud Build へ送るものの指定（app/wasm/ を落とさないため）
 core/                         # ポータルの計算の唯一の実装（Rust → wasm）

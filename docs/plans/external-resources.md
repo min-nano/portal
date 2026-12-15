@@ -356,7 +356,7 @@ static-channels/production/tool_resources/<ツール>/revisions/<hash> ← 中�
 | ツール | 今どこに | どうするか |
 | --- | --- | --- |
 | `excel-report-formatter` | 雛形は **Drive**（社外秘フォーマット）、定義は `mapping.json` | **雛形はすでに外。** 定義を移すかは、実際に困ったときに決める |
-| `structural-cert-formatter` | 雛形は Drive、定義は `structural_cert_mapping.json` | **移さない。** 第四号書式は省令の様式 |
+| `structural-cert-formatter` | 雛形はリポジトリ（Typst）、定義は `structural_cert_mapping.json`、証明者は共有設定 | **移さない。** 第四号書式は省令の様式 |
 | `wall-quantity-calculator` | 表計算ツールを**同梱** | **移さない。** 誰でも配布ページから同じものを入手できる |
 | `timber-panel-shear-calculator` | 計算は `core/`。グレー本の式 | **移さない。** 公刊物の計算法 |
 

@@ -1,14 +1,14 @@
-<!-- 雛形は滅多に変えないので、タイトル横に小さく置く（画面の幅が足りない
-     ときは折り返して次の行の右端に来る）。 -->
+<!-- 証明者（証明書の右上に刷る建築士と建築士事務所）は滅多に変えないので、
+     タイトル横に小さく置く（画面の幅が足りないときは折り返して次の行の右端に来る）。 -->
 <div class="page-head">
   <h2>構造計算によって建築物の安全性を確かめた旨の証明書</h2>
   <div class="template-chip">
-    <span class="label">雛形:</span>
-    <!-- 押すと雛形の中身をポップアップで見られる（../template-preview.js）。
-         確認中・未設定のあいだは押せない。 -->
-    <button type="button" id="templateName" class="name" disabled>確認中...</button>
-    <button type="button" id="templateBtn"
-            title="証明書の雛形（Google ドキュメント）を Drive から選びます。">
+    <span class="label">証明者:</span>
+    <!-- 押すと、今の証明者で組んだ何も記入していない証明書をポップアップで見られる
+         （../template-preview.js）。確認中・未設定のあいだは押せない。 -->
+    <button type="button" id="certifierName" class="name" disabled>確認中...</button>
+    <button type="button" id="certifierBtn" aria-haspopup="dialog"
+            title="証明書の右上に刷る建築士と建築士事務所を入力します。">
       設定
     </button>
   </div>
@@ -26,7 +26,7 @@
 
   <!-- 保存先は「編集中のファイル」そのもの。ファイル名と保存する場所は、
        新規保存・別名保存のときだけ下の保存ダイアログで指定する。
-       雛形の設定が済むまでは押せない状態から始める。 -->
+       証明者の設定が済むまでは押せない状態から始める。 -->
   <portal-save-bar class="save-bar" disabled></portal-save-bar>
 </form>
 

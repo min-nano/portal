@@ -1,3 +1,56 @@
 <!-- 未保存の入力があるまま新規作成・読み込みへ移るときの確認と、
      新規保存・別名保存のときの「名前を付けて保存」。 -->
 <portal-save-dialogs name-placeholder="構造計算安全証明書.pdf"></portal-save-dialogs>
+
+<!-- 証明者の設定（全員共通）。タイトル右の「証明者」の「設定」で開く。
+     各欄の data-certifier が API（/certifier）の項目名で、maxlength はサーバーの
+     上限（backend/app/structural_cert.py の CERTIFIER_FIELDS）と同じ。
+     値は確かめたうえで共有設定に保存し、全員の証明書の右上に刷る。 -->
+<dialog id="certifierBox" class="app-dialog" aria-labelledby="certifierTitle">
+  <h3 id="certifierTitle">証明者（全員共通）</h3>
+  <p class="hint">証明書の右上に刷る建築士と建築士事務所です。全員の証明書に同じものが入ります。電話のほかは必須です。</p>
+  <label>建築士の種別
+    <select data-certifier="architectClass">
+      <option value="">選んでください</option>
+      <option>一級</option>
+      <option>二級</option>
+      <option>木造</option>
+    </select>
+  </label>
+  <label>建築士の登録（大臣・知事）
+    <input type="text" data-certifier="architectRegistrar" maxlength="20"
+           placeholder="例: 東京都知事" autocomplete="off">
+  </label>
+  <label>建築士の登録番号（「第」「号」は不要）
+    <input type="text" data-certifier="architectNumber" maxlength="20" autocomplete="off">
+  </label>
+  <label>氏名
+    <input type="text" data-certifier="name" maxlength="40" autocomplete="off">
+  </label>
+  <label>建築士事務所の種別
+    <select data-certifier="officeClass">
+      <option value="">選んでください</option>
+      <option>一級</option>
+      <option>二級</option>
+      <option>木造</option>
+    </select>
+  </label>
+  <label>建築士事務所の登録（都道府県）
+    <input type="text" data-certifier="officePrefecture" maxlength="10"
+           placeholder="例: 東京都" autocomplete="off">
+  </label>
+  <label>建築士事務所の登録番号（「第」「号」は不要）
+    <input type="text" data-certifier="officeNumber" maxlength="20" autocomplete="off">
+  </label>
+  <label>建築士事務所の所在地
+    <input type="text" data-certifier="officeAddress" maxlength="100" autocomplete="off">
+  </label>
+  <label>電話（空なら刷りません）
+    <input type="text" data-certifier="phone" maxlength="30" autocomplete="off">
+  </label>
+  <p class="dialog-error" id="certifierError" role="alert"></p>
+  <div class="dialog-actions">
+    <button type="button" id="certifierSaveBtn">保存</button>
+    <button type="button" class="secondary" id="certifierCancelBtn">キャンセル</button>
+  </div>
+</dialog>

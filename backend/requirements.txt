@@ -1,9 +1,14 @@
 fastapi>=0.165.0,<1
 uvicorn[standard]>=0.54.0,<1
 openpyxl==3.1.5
-# 構造計算安全証明書（PDF）の読み書き。pdfminer.six は文字の座標取得（○ を
-# 付ける位置の特定と、既存 PDF の解析）に、pypdf は ○ の重ね合わせと文書情報の
-# 読み書きに使う。python-multipart は PDF アップロードの受け取りに必要。
+# 構造計算安全証明書（PDF）の組版。リポジトリにある Typst の雛形
+# （app/templates/structural-cert）を、同梱の Noto Serif JP で PDF にする。
+# typst の wheel はコンパイラ同梱の abi3（cp39-abi3）なので、Dockerfile の
+# Python 3.15 でもそのまま入り、ビルドに Rust は要らない。
+typst>=0.15.2,<0.16
+# 構造計算安全証明書（PDF）の読み戻し。pdfminer.six は文字と図形（○・レ点）の
+# 座標取得（既存 PDF の解析）に、pypdf は文書情報の読み書きに使う。
+# python-multipart は PDF アップロードの受け取りに必要。
 pypdf>=7.1.1,<8
 pdfminer.six>=20260107
 python-multipart>=0.0.34,<1

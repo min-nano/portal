@@ -1,115 +1,89 @@
 {
   "_about": [
-    "構造計算によって建築物の安全性を確かめた旨の証明書（第四号書式）の雛形マッピング。",
-    "雛形は Google ドキュメントで、記入欄は {{…}} のプレースホルダーになっている。",
-    "text_fields.placeholders に書いた文字列をフォームの入力値で置換し、PDF へ書き出したうえで、",
-    "choice_groups の選択された選択肢の anchor（行の先頭にある番号や □）へ印を描き込む。",
-    "印の種類は mark で選ぶ: circle は正円で囲む（番号向け）、check は □ の中にレ点を入れる。",
+    "構造計算によって建築物の安全性を確かめた旨の証明書（第四号書式）のマッピング。",
+    "証明書の体裁は Typst の雛形（app/templates/structural-cert/certificate.typ）が持ち、",
+    "このファイルは画面のフォームの項目（text_fields / choice_groups / sections）と、",
+    "選択肢の文言（choice_groups.options.label。雛形がそのまま証明書に刷る）と、",
+    "PDF の本文から読み戻すときの手掛かり（options.anchor と parse_rules）を持つ。",
     "sections の項目は field（記入欄）・choice（選択肢）・date（日付ピッカー。和暦の 3 欄をまとめて入力）。",
     "項目どうしの前提条件は 2 種類ある（連鎖してもよい）:",
-    "  ・options.requires_field … その選択肢を選んだときだけ意味を持つ記入欄",
+    "  ・options.requires_field … その選択肢を選んだときだけ意味を持つ記入欄（雛形は文言の後ろの（　）に刷る）",
     "  ・choice_groups.depends_on_field … その記入欄に入力があるときだけ意味を持つ選択肢",
     "前提が外れている項目は入力させず（画面）、送られてきても空にする（サーバー）。",
     "required は「前提を満たしているときは必ず入力する」という意味で、前提が外れていれば求めない。",
-    "雛形のレイアウトが改訂されたときは、原則このファイルを直すだけで追従できる。",
-    "anchor と parse_rules の label は雛形の見た目どおりに書いてよい（読み込み時に空白除去と",
-    "1 文字ずつの NFKC 正規化を掛けて比較する）。parse_rules の pattern だけは正規表現のため",
+    "anchor は「その選択肢の行の先頭にある文字列」で、先頭の 1 文字（番号や □）に印が付いているかで",
+    "選択を読み戻す。anchor と parse_rules の label は証明書の見た目どおりに書いてよい（読み込み時に",
+    "空白除去と 1 文字ずつの NFKC 正規化を掛けて比較する）。parse_rules の pattern だけは正規表現のため",
     "正規化後の表記（半角数字・半角括弧）で書くこと。"
   ],
 
-  "template_mime_type": "application/vnd.google-apps.document",
-  "output_mime_type": "application/pdf",
   "output_file_name_template": "構造計算安全証明書_{building_name}.pdf",
   "metadata_key": "/PortalStructuralCert",
-
-  "mark": {
-    "_comment": [
-      "circle_padding は正円の半径に足す余白、check_padding は □ に対するレ点の余白。",
-      "lift_ratio は印を持ち上げる量（文字の高さに対する比）。PDF の文字の外接矩形は",
-      "ディセンダの分だけ下に広く、数字や □ の字面は上寄りにある。そのまま矩形の中心に",
-      "合わせると印が下にずれるため、字面の中心へ寄せる。雛形の書き出しで実測した値。"
-    ],
-    "circle_padding": 1.4,
-    "check_padding": 0.2,
-    "lift_ratio": 0.133,
-    "line_width": 0.9
-  },
 
   "text_fields": [
     {
       "key": "era_year",
       "label": "年号・年",
-      "placeholders": ["{{年号年}}"],
       "hint": "例: 令和 7",
       "required": true
     },
-    { "key": "month", "label": "月", "placeholders": ["{{月}}"], "unit": "月", "required": true },
-    { "key": "day", "label": "日", "placeholders": ["{{日}}"], "unit": "日", "required": true },
+    { "key": "month", "label": "月", "unit": "月", "required": true },
+    { "key": "day", "label": "日", "unit": "日", "required": true },
     {
       "key": "client_name",
       "label": "委託者名",
-      "placeholders": ["{{委託者名}}"],
       "required": true
     },
     {
       "key": "building_address",
       "label": "建築物の所在地",
-      "placeholders": ["{{建物所在地}}"],
       "required": true
     },
     {
       "key": "building_name",
       "label": "建築物の名称",
-      "placeholders": ["{{建物名称}}"],
       "required": true
     },
     {
       "key": "building_use",
       "label": "建築物の用途",
-      "placeholders": ["{{建物用途}}"],
       "hint": "例: 共同住宅",
       "required": true
     },
     {
       "key": "building_area",
       "label": "建築面積",
-      "placeholders": ["{{建築面積}}"],
       "unit": "m²",
       "required": true
     },
     {
       "key": "total_floor_area",
       "label": "延べ面積",
-      "placeholders": ["{{延べ面積}}"],
       "unit": "m²",
       "required": true
     },
     {
       "key": "max_height",
       "label": "最高の高さ",
-      "placeholders": ["{{最高高さ}}"],
       "unit": "m",
       "required": true
     },
     {
       "key": "eaves_height",
       "label": "最高の軒の高さ",
-      "placeholders": ["{{軒高さ}}"],
       "unit": "m",
       "required": true
     },
     {
       "key": "floors_above",
       "label": "階数（地上）",
-      "placeholders": ["{{地上}}"],
       "unit": "階",
       "required": true
     },
-    { "key": "floors_below", "label": "階数（地下）", "placeholders": ["{{地下}}"], "unit": "階" },
+    { "key": "floors_below", "label": "階数（地下）", "unit": "階" },
     {
       "key": "structure",
       "label": "構造",
-      "placeholders": ["{{構造種別}}"],
       "hint": "例: 木",
       "unit": "造",
       "required": true
@@ -117,29 +91,23 @@
     {
       "key": "structure_part",
       "label": "構造（一部）",
-      "placeholders": ["{{部分種別}}"],
       "hint": "例: 鉄筋コンクリート",
       "unit": "造"
     },
     {
       "key": "other_calc_type",
       "label": "その他の構造計算の種類",
-      "_comment": [
-        "雛形では波括弧が 1 つのため、両方の表記を置換対象にしている。",
-        "「６ その他」を選んだときだけ入力する（calc_type の requires_field）。"
-      ],
-      "placeholders": ["{{その他の構造計算の種類}}", "{その他の構造計算の種類}"],
+      "_comment": "「６ その他」を選んだときだけ入力する（calc_type の requires_field）。",
       "required": true
     },
-    { "key": "program_name", "label": "プログラムの名称", "placeholders": ["{{プログラム名}}"] },
+    { "key": "program_name", "label": "プログラムの名称" },
     {
       "key": "program_cert_number",
       "label": "プログラムの認定番号",
       "_comment": "大臣の認定が「有」のときだけ入力する（program_certified の requires_field）。",
-      "placeholders": ["{{プログラム認定番号}}"],
       "required": true
     },
-    { "key": "remarks", "label": "備考", "placeholders": ["{{備考}}"] }
+    { "key": "remarks", "label": "備考" }
   ],
 
   "choice_groups": [
@@ -151,26 +119,22 @@
         {
           "value": "1",
           "label": "建築基準法（以下「法」という。）第20条第1項第1号に掲げる建築物",
-          "anchor": "１建築基準法(以下",
-          "mark_length": 1
+          "anchor": "１建築基準法(以下"
         },
         {
           "value": "2",
           "label": "法第20条第1項第2号に掲げる建築物",
-          "anchor": "２法第20条第1項第2号",
-          "mark_length": 1
+          "anchor": "２法第20条第1項第2号"
         },
         {
           "value": "3",
           "label": "法第20条第1項第3号に掲げる建築物",
-          "anchor": "３法第20条第1項第3号",
-          "mark_length": 1
+          "anchor": "３法第20条第1項第3号"
         },
         {
           "value": "4",
           "label": "法第20条第1項第4号に掲げる建築物",
-          "anchor": "４法第20条第1項第4号",
-          "mark_length": 1
+          "anchor": "４法第20条第1項第4号"
         }
       ]
     },
@@ -182,38 +146,32 @@
         {
           "value": "1",
           "label": "建築基準法施行令（以下「令」という。）第81条第1項に定める基準に従った構造計算",
-          "anchor": "１建築基準法施行令",
-          "mark_length": 1
+          "anchor": "１建築基準法施行令"
         },
         {
           "value": "2",
           "label": "令第81条第2項第1号イに規定する構造計算",
-          "anchor": "２令第81条第2項第1号イ",
-          "mark_length": 1
+          "anchor": "２令第81条第2項第1号イ"
         },
         {
           "value": "3",
           "label": "令第81条第2項第1号ロに規定する構造計算",
-          "anchor": "３令第81条第2項第1号ロ",
-          "mark_length": 1
+          "anchor": "３令第81条第2項第1号ロ"
         },
         {
           "value": "4",
           "label": "令第81条第2項第2号イに規定する構造計算",
-          "anchor": "４令第81条第2項第2号イ",
-          "mark_length": 1
+          "anchor": "４令第81条第2項第2号イ"
         },
         {
           "value": "5",
           "label": "令第81条第3項に定める基準に従った構造計算",
-          "anchor": "５令第81条第3項",
-          "mark_length": 1
+          "anchor": "５令第81条第3項"
         },
         {
           "value": "6",
           "label": "その他",
           "anchor": "６その他(",
-          "mark_length": 1,
           "requires_field": "other_calc_type"
         }
       ]
@@ -226,14 +184,12 @@
         {
           "value": "1",
           "label": "国土交通大臣が定めた方法によるもの",
-          "anchor": "１国土交通大臣が定めた方法",
-          "mark_length": 1
+          "anchor": "１国土交通大臣が定めた方法"
         },
         {
           "value": "2",
           "label": "国土交通大臣の認定を受けたプログラムによるもの",
-          "anchor": "２国土交通大臣の認定を受けた",
-          "mark_length": 1
+          "anchor": "２国土交通大臣の認定を受けた"
         }
       ]
     },
@@ -251,11 +207,9 @@
           "value": "有",
           "label": "有",
           "anchor": "□有",
-          "mark": "check",
-          "mark_length": 1,
           "requires_field": "program_cert_number"
         },
-        { "value": "無", "label": "無", "anchor": "□無", "mark": "check", "mark_length": 1 }
+        { "value": "無", "label": "無", "anchor": "□無" }
       ]
     }
   ],

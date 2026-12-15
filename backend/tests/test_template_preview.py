@@ -5,12 +5,14 @@
 代理で読み、Google ドキュメントは PDF、Excel はシートごとの表で返す。
 """
 
-from tests.conftest import CERT_TOOL, GOOGLE_DOC_MIME, PDF_MIME, TEST_EMAIL, TOOL
+from tests.conftest import GOOGLE_DOC_MIME, PDF_MIME, TEST_EMAIL, TOOL
 from tests.test_xlsx_preview import workbook_bytes
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 EXCEL_PREVIEW_URL = f"/api/tools/{TOOL}/template/preview"
-CERT_PREVIEW_URL = f"/api/tools/{CERT_TOOL}/template/preview"
+# 雛形が Google ドキュメントのツール（案内メールの雛形）。
+MAIL_TOOL = "remote-inspection-mail"
+MAIL_PREVIEW_URL = f"/api/tools/{MAIL_TOOL}/template/preview"
 
 
 def configure_excel(drive, content, mime_type=XLSX_MIME):
@@ -38,19 +40,24 @@ def test_excel_template_is_returned_as_sheets(client, drive):
     assert drive.delegated_emails == [TEST_EMAIL]
 
 
-def test_certificate_template_is_returned_as_pdf(client, drive):
-    drive.configure_certificate(export_bytes=b"%PDF-1.7 preview")
+def test_google_doc_template_is_returned_as_pdf(client, drive):
+    drive.settings[MAIL_TOOL] = {
+        "template_folder_id": "folder-1",
+        "template_file_name": "案内文の雛形",
+    }
+    drive.doc_template = {"id": "doc-1", "name": "案内文の雛形", "mimeType": GOOGLE_DOC_MIME}
+    drive.export_bytes = b"%PDF-1.7 preview"
 
-    resp = client.get(CERT_PREVIEW_URL)
+    resp = client.get(MAIL_PREVIEW_URL)
 
     assert resp.status_code == 200
     assert resp.headers["content-type"] == PDF_MIME
     assert resp.headers["cache-control"] == "no-store"
     assert resp.content == b"%PDF-1.7 preview"
-    # 雛形を読むだけなので、書き込みの代理は使わない（複製も作らない）。
+    # 雛形を読むだけなので、書き込みの代理は使わない。
+    assert drive.exports == [("doc-1", PDF_MIME)]
     assert drive.delegated_emails == [TEST_EMAIL]
     assert drive.write_emails == []
-    assert drive.copies == []
 
 
 def test_unconfigured_template_returns_409(client, drive):

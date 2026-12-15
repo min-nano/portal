@@ -41,6 +41,8 @@
 
 Drive の雛形を使うツール（現況検査レポート作成ツール・構造計算安全証明書 作成ツール・リモート会議 案内メール作成ツール）では、タイトル右の雛形のファイル名を押す（タップする）と、**今の雛形の中身をポップアップで表示**します。未設定のあいだは押せません。
 
+構造計算安全証明書 作成ツールは Drive の雛形を使いません（雛形はリポジトリの Typst のファイル）。同じポップアップで、タイトル右の証明者の氏名を押すと、**今の証明者で組んだ何も記入していない証明書**（`GET /api/tools/structural-cert-formatter/preview`）を表示します。Drive を読まないので、下の 1 つ目（代理で読む）は当てはまりません（[tools/structural-cert-formatter.md](../tools/structural-cert-formatter.md#証明者の設定)）。
+
 * 中身はバックエンドの `GET /api/tools/<ツール>/template/preview` が返します（`portal_sdk.Template.preview`）。生成と同じく「設定したフォルダ内の同名ファイルのうち最新のもの」を、**実行ユーザー本人の代理（`drive.readonly`）で読む**ので、本人が読めない雛形は見られません。書き込みの権限も一時ファイルも使いません
 * **Google ドキュメント**の雛形は、Drive が書き出した PDF を返し、画面が pdf.js で頁を描いて並べます（`frontend/src/pdf-pages.js`。プレビューを開いたときにだけ読み込む）。ブラウザ自身の PDF 表示は、Android の Chrome では開けず、iPhone の Safari では 1 頁目しか出ないため使いません
 * **Excel（.xlsx）**の雛形は Drive が PDF に書き出せない（Google スプレッドシートへの変換に書き込みの権限と一時ファイルが要る）ので、バックエンドが openpyxl で読み、シートごとに「列の幅・行の高さ・セルの値・結合・罫線・太字・揃え・塗り」を JSON で返し、画面が表に組み立てます（`backend/app/xlsx_preview.py` → `frontend/src/template-preview.js`）。見せる範囲は印刷範囲があればそれ、無ければ値・罫線・塗りのあるセルを囲む範囲で、隠したシート・行・列は出しません。値は Excel が最後に保存したときの計算結果です

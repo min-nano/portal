@@ -340,7 +340,7 @@ class Template:
         return JSONResponse({"sheets": sheets}, headers=headers)
 
 
-# --- 代理アクセス（Drive / Docs） --------------------------------------------
+# --- 代理アクセス（Drive） ---------------------------------------------------
 #
 # 代理アクセス（domain-wide delegation）は Workspace の中のアカウントにしか
 # 効かない。外部ユーザーには、なりかわりを頼む前にここで断る（外部ユーザーにも

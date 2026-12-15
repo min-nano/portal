@@ -1,18 +1,15 @@
-"""PDF の読み取り（文字の座標）と、○ 印の描き込み。
+"""PDF の読み取り（文字の座標と、○・レ点の図形）と、文書情報の読み書き。
 
-構造計算安全証明書は Google ドキュメントの雛形から PDF へ書き出す。
-プレースホルダー（{{…}}）の差し替えは Docs API で行えるが、「該当する
-選択肢に ○ を付ける」「□ にレ点を入れる」は Docs API では表現できない
-ため、書き出した PDF に後からベクターの図形を重ねる。
-
-そのために必要なのは次の 2 つだけで、どちらも外部の描画ライブラリを
-使わずに済ませている:
+構造計算安全証明書の作成ツールが、PDF を読み戻してフォームへ戻すのに使う
+（structural_cert.parse_pdf）。このツールが作った PDF なら文書情報に埋めた
+フォーム入力から完全に復元でき、それ以外の PDF（以前の Google ドキュメントの
+雛形から作ったものなど）は、本文の文字の位置と、選択肢に付いた印（○・レ点。
+どちらもベクターの図形）の位置から推定する。
 
   * 文字の座標を得る … pdfminer.six。行単位で「空白を除いた正規化済み
     テキスト」と、その 1 文字ずつの矩形を持つ TextLine を組み立てる。
-  * 図形を描く …… ○ とレ点だけを描いた 1 ページの PDF をバイト列として
-    その場で組み立て、pypdf でページに重ねる（フォントを一切使わない
-    ので、これで十分かつ環境に依存しない）。
+  * 図形を拾う ………… 罫線（直線・矩形）を除いた曲線の外接矩形を集める。
+  * 文書情報 …………… pypdf。独自のキーに JSON を入れて読み書きする。
 
 Google ドキュメントの PDF 書き出しでは、一部の漢字が康熙部首
 （U+2Fxx。例: ⽉ ⾯ ⾼）として埋め込まれることがある。そのため文字は
@@ -29,8 +26,14 @@ from pdfminer.high_level import extract_pages
 from pdfminer.layout import LTChar, LTCurve, LTLine, LTRect, LTTextLine
 from pypdf import PdfReader, PdfWriter
 
-# 楕円を 4 本の 3 次ベジェ曲線で近似するときの制御点の比率。
-_KAPPA = 0.5522847498
+# 幅ゼロの空白（U+200B）。Typst で組んだ証明書は、長い欧文の綴りを折り返せるよう
+# 文字の間にこれを挟んでいて、PDF の文字にも残る。Python の isspace() は空白と
+# みなさないので、ここで空白と同じく捨てる。
+_ZERO_WIDTH_SPACE = "\u200b"
+
+
+def _is_blank(char: str) -> bool:
+    return char.isspace() or char == _ZERO_WIDTH_SPACE
 
 
 def normalize_char(char: str) -> str:
@@ -44,13 +47,13 @@ def normalize_char(char: str) -> str:
 
 
 def normalize_text(text: str) -> str:
-    """比較用にテキストを正規化する（空白を除去し、1 文字ずつ NFKC）。
+    """比較用にテキストを正規化する（空白・幅ゼロの空白を除去し、1 文字ずつ NFKC）。
 
     PDF から取り出した行テキストと、マッピングに書かれたアンカー文字列の
     双方に同じ処理を掛けることで、雛形の見た目どおりの文字列をマッピングに
     書けるようにする。
     """
-    return "".join(normalize_char(c) for c in text if not c.isspace())
+    return "".join(normalize_char(c) for c in text if not _is_blank(c))
 
 
 @dataclass(frozen=True)
@@ -115,7 +118,7 @@ class PageLayout:
     index: int
     box: Box
     lines: list[TextLine] = field(default_factory=list)
-    # 罫線（直線・矩形）を除いた曲線の外接矩形。○ 印の検出に使う。
+    # 罫線（直線・矩形）を除いた曲線の外接矩形。○ とレ点の検出に使う。
     curves: list[Box] = field(default_factory=list)
 
     def find(self, needle: str) -> list[tuple[TextLine, int]]:
@@ -154,7 +157,7 @@ def _walk_text_lines(obj, container: int, sink: list):
 
 
 def _walk_curves(obj, sink: list):
-    """罫線以外の曲線（○ 印）を集める。"""
+    """罫線以外の曲線（○ とレ点）を集める。"""
     if isinstance(obj, (LTLine, LTRect)):
         return
     if isinstance(obj, LTCurve):
@@ -174,7 +177,7 @@ def _build_line(container: int, lt_line) -> TextLine | None:
         raw = char.get_text()
         box = Box(*char.bbox)
         for c in raw:
-            if c.isspace():
+            if _is_blank(c):
                 continue
             text_parts.append(normalize_char(c))
             boxes.append(box)
@@ -203,133 +206,10 @@ def read_layout(pdf_bytes: bytes) -> list[PageLayout]:
     return pages
 
 
-CIRCLE = "circle"
-CHECK = "check"
-
-
-def square_around(box: Box, padding: float) -> Box:
-    """box を包む正方形を返す（中心はそのまま）。
-
-    文字の外接矩形は縦横比が 1 ではないため、そのまま楕円にすると
-    横長・縦長に見える。手書きの ○ と同じく正円にするため、長い方の辺に
-    合わせた正方形を作ってからそこに内接する円を描く。
-    """
-    cx = (box.x0 + box.x1) / 2
-    cy = (box.y0 + box.y1) / 2
-    half = max(box.width, box.height) / 2 + padding
-    return Box(cx - half, cy - half, cx + half, cy + half)
-
-
-def _circle_ops(box: Box, line_width: float) -> str:
-    """box に内接する楕円（box が正方形なら正円）を描く内容ストリーム片。"""
-    cx = (box.x0 + box.x1) / 2
-    cy = (box.y0 + box.y1) / 2
-    rx = box.width / 2
-    ry = box.height / 2
-    ox = rx * _KAPPA
-    oy = ry * _KAPPA
-    return (
-        f"q 0 0 0 RG {line_width:.2f} w 1 J 1 j\n"
-        f"{cx + rx:.2f} {cy:.2f} m\n"
-        f"{cx + rx:.2f} {cy + oy:.2f} {cx + ox:.2f} {cy + ry:.2f} {cx:.2f} {cy + ry:.2f} c\n"
-        f"{cx - ox:.2f} {cy + ry:.2f} {cx - rx:.2f} {cy + oy:.2f} {cx - rx:.2f} {cy:.2f} c\n"
-        f"{cx - rx:.2f} {cy - oy:.2f} {cx - ox:.2f} {cy - ry:.2f} {cx:.2f} {cy - ry:.2f} c\n"
-        f"{cx + ox:.2f} {cy - ry:.2f} {cx + rx:.2f} {cy - oy:.2f} {cx + rx:.2f} {cy:.2f} c\n"
-        "S Q\n"
-    )
-
-
-def _check_ops(box: Box, line_width: float) -> str:
-    """box の中にレ点（チェックマーク）を描く内容ストリーム片。
-
-    短く下ろしてから右上へ長く跳ね上げる 2 画。□ の中に収まりつつ、
-    右上だけわずかに飛び出すと手書きのレ点に近い見た目になる。
-    """
-    x, y = box.x0, box.y0
-    w, h = box.width, box.height
-    return (
-        f"q 0 0 0 RG {line_width * 1.15:.2f} w 1 J 1 j\n"
-        f"{x + w * 0.20:.2f} {y + h * 0.52:.2f} m\n"
-        f"{x + w * 0.42:.2f} {y + h * 0.22:.2f} l\n"
-        f"{x + w * 0.86:.2f} {y + h * 0.88:.2f} l\n"
-        "S Q\n"
-    )
-
-
-def _mark_ops(kind: str, box: Box, line_width: float) -> str:
-    return (
-        _check_ops(box, line_width)
-        if kind == CHECK
-        else _circle_ops(box, line_width)
-    )
-
-
-def build_overlay_pdf(page_box: Box, marks: list[tuple], line_width: float) -> bytes:
-    """印（○ とレ点）だけを描いた 1 ページの PDF をその場で組み立てる。
-
-    marks は ("circle" | "check", 外接矩形) の並び。フォントも画像も使わない
-    ため、外部の PDF 生成ライブラリを増やさずに済ませられる。MediaBox は
-    重ねる先のページと同じにし、座標はページのユーザー空間そのままで受け取る。
-    """
-    content = "".join(
-        _mark_ops(kind, box, line_width) for kind, box in marks
-    ).encode("ascii")
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        (
-            "<< /Type /Page /Parent 2 0 R /MediaBox "
-            f"[{page_box.x0:.2f} {page_box.y0:.2f} {page_box.x1:.2f} {page_box.y1:.2f}]"
-            " /Contents 4 0 R /Resources << >> >>"
-        ).encode("ascii"),
-        b"<< /Length " + str(len(content)).encode("ascii") + b" >>\nstream\n"
-        + content
-        + b"endstream",
-    ]
-
-    out = bytearray(b"%PDF-1.4\n")
-    offsets = []
-    for number, body in enumerate(objects, start=1):
-        offsets.append(len(out))
-        out += f"{number} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
-
-    xref_offset = len(out)
-    out += f"xref\n0 {len(objects) + 1}\n".encode("ascii")
-    out += b"0000000000 65535 f \n"
-    for offset in offsets:
-        out += f"{offset:010d} 00000 n \n".encode("ascii")
-    out += (
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-        f"startxref\n{xref_offset}\n%%EOF\n"
-    ).encode("ascii")
-    return bytes(out)
-
-
-def stamp_marks(
-    pdf_bytes: bytes,
-    marks_by_page: dict[int, list[tuple]],
-    line_width: float = 0.9,
-    metadata: dict[str, str] | None = None,
-) -> bytes:
-    """ページごとの印を重ね、必要なら文書情報を差し替えて書き出す。"""
+def with_metadata(pdf_bytes: bytes, metadata: dict[str, str]) -> bytes:
+    """文書情報に独自のキーを足して書き出す（元の文書情報は残す）。"""
     writer = PdfWriter(clone_from=io.BytesIO(pdf_bytes))
-    for index, page in enumerate(writer.pages):
-        marks = marks_by_page.get(index) or []
-        if not marks:
-            continue
-        media = page.mediabox
-        page_box = Box(
-            float(media.left),
-            float(media.bottom),
-            float(media.right),
-            float(media.top),
-        )
-        overlay = PdfReader(io.BytesIO(build_overlay_pdf(page_box, marks, line_width)))
-        page.merge_page(overlay.pages[0])
-
-    if metadata:
-        # add_metadata は既存の文書情報へ追記する（元の情報は失われない）。
-        writer.add_metadata(metadata)
+    writer.add_metadata(metadata)
     output = io.BytesIO()
     writer.write(output)
     return output.getvalue()
