@@ -44,6 +44,7 @@ import {
   toText,
 } from './value-types.js';
 import { eventTimes, isShortJoinUrl } from './teams.js';
+import { eventSlot, parseInputs, serializeInputs } from './saved-inputs.js';
 
 const TOOL_ID = 'remote-inspection-mail';
 const TOOL_API = `/api/tools/${TOOL_ID}`;
@@ -67,7 +68,12 @@ const state = {
   watch: 0,
   // 作った会議の自動レコーディングの結果（Teams 会議の欄の知らせの後ろに付ける）。
   recordingNote: '',
+  pageName: '', // 読んだページのファイル名（会議に残す入力内容に入れる）
+  saved: [], // 登録した会議（GET /meetings）。選択欄の番号で選ぶ
 };
+
+// 予定に残す入力内容の上限（バックエンドの _MAX_SAVED と同じ）。
+const MAX_SAVED = 10000;
 
 // Teams は会議 ID・パスコードと新しい形の短いリンクを、予定を作ってから 1〜2 分後に
 // 予定の本文へ書き込む。それまで、この間隔・回数で予定を読み直す。
@@ -462,7 +468,9 @@ async function readPage(file) {
     state.overrides = new Map();
     clearMeeting();
     rebuild();
+    state.pageName = file.name;
     $('pageName').textContent = file.name;
+    $('savedSelect').value = '';
     const missing = [
       !meetingTimes(state.values).start && '会議開始日時',
       recipientsOf(state.values).to.length === 0 && '宛先',
@@ -610,6 +618,7 @@ function showMicrosoftName(text, configured) {
 async function loadMicrosoft() {
   const button = $('teamsBtn');
   button.disabled = true;
+  $('savedBtn').disabled = true;
   try {
     const settings = await apiGet(`${TOOL_API}/microsoft`);
     savedMicrosoft = { clientId: settings.clientId, tenant: settings.tenant };
@@ -621,6 +630,7 @@ async function loadMicrosoft() {
     }
     showMicrosoftName('設定済み', true);
     button.disabled = false;
+    $('savedBtn').disabled = false;
   } catch (error) {
     showMicrosoftName('取得できません', false);
     $('teamsStatus').textContent = `Microsoft の設定を読めませんでした: ${error.message}`;
@@ -721,7 +731,7 @@ async function createMeeting() {
   }
   if (
     state.meetingCreated &&
-    !window.confirm('この画面で作った Teams 会議があります。もう 1 つ作りますか？')
+    !window.confirm('この画面には、作った（または登録した会議から開いた）Teams 会議があります。もう 1 つ作りますか？')
   ) {
     return;
   }
@@ -735,6 +745,16 @@ async function createMeeting() {
       start: times.start,
       end: times.end,
     };
+    // 前日に開き直してメールを作れるよう、入力内容を予定に残す（大きすぎれば残さない）。
+    const saved = serializeInputs({
+      pageName: state.pageName,
+      read: state.read,
+      overrides: state.overrides,
+    });
+    const keep = saved.length <= MAX_SAVED;
+    // 押し直しを同じ予定とみなすのは、予定の中身が同じとき（残す入力内容は見ない。失敗の後に
+    // CC などを直して押し直しても 2 つ目を作らせない。そのとき前の押下で予定ができていれば、
+    // 予定に残るのは前の押下の入力内容）。
     const key = JSON.stringify(event);
     if (!state.attempt || state.attempt.key !== key) {
       state.attempt = { key, transactionId: crypto.randomUUID() };
@@ -742,6 +762,7 @@ async function createMeeting() {
     const meeting = await apiSendJson(`${TOOL_API}/meeting`, 'POST', {
       ...event,
       transactionId: state.attempt.transactionId,
+      ...(keep ? { saved } : {}),
     });
     state.attempt = null;
     $('joinUrl').value = meeting.joinUrl;
@@ -749,7 +770,9 @@ async function createMeeting() {
     $('passcode').value = meeting.passcode;
     state.meetingCreated = true;
     state.watch += 1;
-    state.recordingNote = recordingNote(meeting);
+    state.recordingNote =
+      recordingNote(meeting) +
+      (keep ? '' : '入力内容が大きすぎるので、予定には残しませんでした（「登録した会議から開く」では戻せません）。');
     showMessage('', '#333');
     updateMail();
     if (meeting.meetingId) {
@@ -780,7 +803,13 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * 利用者が自分で書き換えた欄は上書きしない。linkOnly は、会議 ID とパスコードは
  * もう入っていて、短いリンクだけを待つとき（読めなくても知らせない。長いリンクでも入れる）。
  */
-async function watchMeeting(eventId, joinUrl, watch, linkOnly = false) {
+async function watchMeeting(
+  eventId,
+  joinUrl,
+  watch,
+  linkOnly = false,
+  done = 'あなたの予定表に Teams 会議を作りました。'
+) {
   for (let i = 0; i < MEETING_POLL_TRIES; i++) {
     await sleep(MEETING_POLL_MS);
     if (state.watch !== watch) return;
@@ -792,7 +821,7 @@ async function watchMeeting(eventId, joinUrl, watch, linkOnly = false) {
       // 短いリンクだけを待っているなら、一度の失敗ではやめない（知らせもしない）。
       if (linkOnly) continue;
       teamsStatus(
-        `あなたの予定表に Teams 会議を作りました。会議 ID とパスコードを読めなかったので、Outlook の予定から写してください（${error.message}）。`
+        `${done}会議 ID とパスコードを読めなかったので、Outlook の予定から写してください（${error.message}）。`
       );
       return;
     }
@@ -804,8 +833,8 @@ async function watchMeeting(eventId, joinUrl, watch, linkOnly = false) {
       if (!linkOnly) {
         teamsStatus(
           meeting.passcode
-            ? 'あなたの予定表に Teams 会議を作り、会議 ID とパスコードを入れました。'
-            : 'あなたの予定表に Teams 会議を作り、会議 ID を入れました（パスコードの無い会議です）。'
+            ? `${done}会議 ID とパスコードを入れました。`
+            : `${done}会議 ID を入れました（パスコードの無い会議です）。`
         );
       }
       updateMail();
@@ -813,9 +842,91 @@ async function watchMeeting(eventId, joinUrl, watch, linkOnly = false) {
     }
   }
   if (linkOnly) return;
-  teamsStatus(
-    'あなたの予定表に Teams 会議を作りました。会議 ID とパスコードがまだ届かないので、Outlook の予定から写してください。'
-  );
+  teamsStatus(`${done}会議 ID とパスコードがまだ届かないので、Outlook の予定から写してください。`);
+}
+
+// --- 登録した会議から開く ---------------------------------------------------
+//
+// このツールで作った会議には、作ったときの入力内容が残っている（saved-inputs.js）。
+// 前日に開き直してメールを作るため、今日から先の会議を一覧し、選んだものを戻す。
+
+async function loadSaved() {
+  const button = $('savedBtn');
+  const select = $('savedSelect');
+  button.disabled = true;
+  showMessage('登録した会議を探しています…', '#333');
+  try {
+    const { meetings, more } = await apiGet(`${TOOL_API}/meetings`);
+    state.saved = meetings;
+    // 予定が多すぎて全部は読めなかったとき（先の会議が出ないことがある）。
+    const partial = more ? '予定が多いため、先の方の会議は出ていないことがあります。' : '';
+    if (!meetings.length) {
+      select.hidden = true;
+      showMessage(
+        '今日から先の、このツールで作った会議が見つかりませんでした（入力内容が残るのは、このツールで作った会議だけです）。' +
+          partial,
+        '#b45309'
+      );
+      return;
+    }
+    select.replaceChildren(
+      element('option', { value: '', textContent: `（会議を選んでください: ${meetings.length} 件）` }),
+      ...meetings.map((meeting, i) => {
+        const slot = eventSlot(meeting.start, meeting.end);
+        const when = slot ? displayValue(slot.start) : '';
+        return element('option', { value: String(i), textContent: `${when} ${meeting.subject}`.trim() });
+      })
+    );
+    select.hidden = false;
+    select.focus();
+    showMessage(partial, '#b45309');
+  } catch (error) {
+    showMessage(error.message, 'red');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function restoreSaved() {
+  const index = $('savedSelect').value;
+  if (index === '') return;
+  const meeting = state.saved[Number(index)];
+  const inputs = parseInputs(meeting.saved);
+  if (!inputs) {
+    showMessage('この会議に残した入力内容を読めませんでした。保存したページを選び直してください。', 'red');
+    return;
+  }
+  state.read = inputs.read;
+  state.overrides = inputs.overrides;
+  // 会議の日時は、Outlook で予定を動かしたときのため、予定の日時を使う。
+  const slot = eventSlot(meeting.start, meeting.end);
+  if (slot) {
+    state.overrides.set('会議開始日時', slot.start);
+    if (slot.minutes) state.overrides.set('会議の長さ', slot.minutes);
+  }
+  clearMeeting();
+  // 前の物件で失敗した作成の transactionId を使い回さない。
+  state.attempt = null;
+  $('joinUrl').value = meeting.joinUrl;
+  $('meetingId').value = meeting.meetingId;
+  $('passcode').value = meeting.passcode;
+  // この画面で作った会議と同じに扱う（もう 1 つ作る前に確かめる）。
+  state.meetingCreated = true;
+  state.pageName = inputs.pageName;
+  $('pageName').textContent = inputs.pageName
+    ? `${inputs.pageName}（登録した会議から）`
+    : '（登録した会議から）';
+  // 選び直せば、いつでも残した内容に戻せるように（同じものを選んでも change が起きる）。
+  $('savedSelect').value = '';
+  rebuild();
+  if (meeting.meetingId) {
+    teamsStatus('登録した会議のリンク・会議 ID・パスコードを入れました。');
+  } else {
+    // 作った直後に閉じたなど、Teams がまだ本文に書き込んでいなければ、待って読み直す。
+    teamsStatus('登録した会議のリンクを入れました。会議 ID とパスコードは、予定を読み直しています…');
+    watchMeeting(meeting.eventId, meeting.joinUrl, state.watch, false, '登録した会議を開きました。');
+  }
+  showMessage('登録した会議から、物件の情報と会議の情報を戻しました。内容を確かめてください。', 'green');
 }
 
 // --- 初期化 -----------------------------------------------------------------
@@ -839,6 +950,8 @@ async function prepare() {
   $('mailForm').addEventListener('input', onEdit);
   $('mailForm').addEventListener('change', onEdit);
   $('teamsBtn').addEventListener('click', createMeeting);
+  $('savedBtn').addEventListener('click', loadSaved);
+  $('savedSelect').addEventListener('change', restoreSaved);
   $('msSaveBtn').addEventListener('click', saveMicrosoft);
   $('msBtn').addEventListener('click', openMicrosoft);
   $('msCloseBtn').addEventListener('click', closeMicrosoft);
