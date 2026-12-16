@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   saveMethod: vi.fn(),
   isMobile: vi.fn(),
   renderPreview: vi.fn(),
+  readPageText: vi.fn(),
   writeMergedPdfs: vi.fn(),
   pageDigests: vi.fn(),
   closePdf: vi.fn(),
@@ -75,6 +76,7 @@ vi.mock('../src/pdf-book-merger/pdf-source.js', () => ({
   },
   closePdf: (...args) => mocks.closePdf(...args),
   fontReleases: async (doc) => doc.spec.fontReleases ?? 0,
+  readPageText: (...args) => mocks.readPageText(...args),
   renderPreview: (...args) => mocks.renderPreview(...args),
 }));
 vi.mock('../src/pdf-book-splitter/zip.js', async (importOriginal) => {
@@ -155,6 +157,10 @@ beforeEach(async () => {
   mocks.saveMethod.mockReturnValue('download');
   mocks.isMobile.mockReturnValue(false);
   mocks.closePdf.mockResolvedValue(undefined);
+  mocks.readPageText.mockImplementation(async (doc, index) => {
+    if (doc.spec.pages[index].textError) throw new Error('読めない頁');
+    return { items: [] };
+  });
   mocks.renderPreview.mockImplementation(async (doc, index, { longSide } = {}) => `blob:${doc.spec.pages[index].id}${longSide ? '-thumb' : ''}`);
   // 分けたファイルの偽物: 頁の id と頁ラベルの範囲・タイトルを JSON にして、2 つに分けて書く。
   mocks.writeMergedPdfs.mockImplementation(async ({ sources, parts, onProgress }) => {
@@ -517,6 +523,22 @@ describe('分ける位置を決める', () => {
     expect(partItems()[2].classList.contains('selected')).toBe(true);
   });
 
+  it('頁を描く前に、その頁の文字情報を 1 度だけ読む（書体を数えさせるため。読めなくても描く）', async () => {
+    choose('本.pdf', pdf([page('a', { textError: true }), page('b'), page('c')]));
+    await opened();
+    cutAt('2');
+    selectPart(0);
+    await vi.waitFor(() => expect($('plan').querySelectorAll('.bs-edge-page img[src]')).toHaveLength(3));
+    expect($('plan').querySelector('.bs-edge-page img').src).toBe('blob:a-thumb');
+    // 縮小画像を描いた頁（1〜3 枚目）を 1 度ずつ読む。拡大表示で描き直しても読み直さない。
+    expect(mocks.readPageText.mock.calls.map(([, index]) => index).sort()).toEqual([0, 1, 2]);
+    $('plan').querySelector('[data-edge="終わり"] .bs-thumb').click();
+    await vi.waitFor(() => expect($('previewImage').getAttribute('src')).toBe('blob:a'));
+    expect(mocks.readPageText).toHaveBeenCalledTimes(3);
+    const [first] = mocks.renderPreview.mock.invocationCallOrder;
+    expect(mocks.readPageText.mock.invocationCallOrder[0]).toBeLessThan(first);
+  });
+
   it('縮小画像を描けなければ、画像は出さない', async () => {
     mocks.renderPreview.mockRejectedValue(new Error('描けない'));
     choose('本.pdf', book());
@@ -624,6 +646,7 @@ describe('拡大表示', () => {
     let finish;
     mocks.renderPreview.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
     $('previewPrevBtn').click();
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
     $('previewPrevBtn').click();
     finish('blob:late');
     await vi.waitFor(() => expect($('previewImage').getAttribute('src')).toBe('blob:p3'));
@@ -632,6 +655,7 @@ describe('拡大表示', () => {
     let fail;
     mocks.renderPreview.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
     $('previewNextBtn').click();
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
     $('previewPrevBtn').click();
     fail(new Error('描けない'));
     await vi.waitFor(() => expect($('previewImage').getAttribute('src')).toBe('blob:p3'));

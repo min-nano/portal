@@ -17,7 +17,7 @@ import { startPage } from '../page-start.js';
 import { pickFile } from '../drive-picker.js';
 import { ensurePdfExtension } from '../pdf-file-ops.js';
 import { downloadDriveFile } from '../pdf-book-merger/drive-download.js';
-import { closePdf, fontReleases, openPdf, renderPreview } from '../pdf-book-merger/pdf-source.js';
+import { closePdf, fontReleases, openPdf, readPageText, renderPreview } from '../pdf-book-merger/pdf-source.js';
 import { findScanImages } from '../pdf-book-merger/scan-images.js';
 import { normalizeDigits } from '../pdf-book-merger/page-numbers.js';
 import { pageDigests, writeMergedPdfs } from '../pdf-book-merger/merge.js';
@@ -204,7 +204,17 @@ async function openSource(picked) {
     const count = doc.numPages;
     const sizes = pageBytes(size, scans, count);
     const pages = sizes.map((bytes, index) => ({ label: labels?.[index] ?? null, bytes }));
-    source = { name: picked.name, blob, size, doc, pages, labelRanges: labelRanges(labels), labeled: Boolean(labels) };
+    source = {
+      name: picked.name,
+      blob,
+      size,
+      doc,
+      pages,
+      labelRanges: labelRanges(labels),
+      labeled: Boolean(labels),
+      // 頁の位置 → 文字情報を読み終える約束（drawPage）。
+      fontsRead: new Map(),
+    };
     doc = null;
     log(`「${picked.name}」を開きました（${count} 頁、頁ラベル ${labels ? 'あり' : 'なし'}、${seconds(started)}）`);
     hideProgress();
@@ -383,11 +393,25 @@ function reconcile(list, items) {
   }
 }
 
+/**
+ * 頁を描く（URL の約束。描けなければ空）。描く前に、その頁の文字情報を 1 度だけ読んでおく。
+ * pdf-source.js は、描いた頁の書体を数えて、新しい書体が溜まったら手放す（頁ごとに別の書体を
+ * 持つ PDF で、iPhone が落ちないように）。文字情報を読んでいない頁は、書体の名前が分からないので
+ * 頁ごとに新しい書体 1 つと数え、全頁で同じ書体を使う本でも数頁ごとに手放して、描くたびに書体を
+ * 読み直すことになる。読めなくても描く。
+ */
+function drawPage(index, options) {
+  const { doc, fontsRead } = source;
+  if (!fontsRead.has(index)) fontsRead.set(index, readPageText(doc, index).catch(() => null));
+  return fontsRead
+    .get(index)
+    .then(() => renderPreview(doc, index, options))
+    .catch(() => '');
+}
+
 /** 縮小画像（描いていなければ描く。1 頁ずつ順に描く——pdf-source.js が並べる）。 */
 function thumbOf(index) {
-  if (!thumbs.has(index)) {
-    thumbs.set(index, renderPreview(source.doc, index, { longSide: THUMB_LONG_SIDE }).catch(() => ''));
-  }
+  if (!thumbs.has(index)) thumbs.set(index, drawPage(index, { longSide: THUMB_LONG_SIDE }));
   return thumbs.get(index);
 }
 
@@ -749,7 +773,7 @@ async function renderPreviewFrame() {
   $('previewNextBtn').disabled = index >= count - 1;
   renderPreviewSplit();
   $('previewImage').removeAttribute('src');
-  const url = await renderPreview(source.doc, index).catch(() => '');
+  const url = await drawPage(index);
   // 描いている間に、別の頁へ移った・閉じたら使わない。
   if (index !== previewIndex) {
     if (url) URL.revokeObjectURL(url);
