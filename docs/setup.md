@@ -561,7 +561,8 @@ SCHED_SA=mail-archive-scheduler@"$PROJECT_ID".iam.gserviceaccount.com
 gcloud scheduler jobs create http mail-archive-trigger-hourly --location asia-northeast1 --project "$PROJECT_ID" \
   --schedule "0 * * * *" --time-zone "Asia/Tokyo" --http-method POST \
   --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-trigger:run" \
-  --oauth-service-account-email "$SCHED_SA"
+  --oauth-service-account-email "$SCHED_SA" \
+  --max-retry-attempts 3 --min-backoff 30s --max-backoff 2m
 gcloud scheduler jobs pause mail-archive-trigger-hourly --location asia-northeast1 --project "$PROJECT_ID"
 gcloud scheduler jobs delete mail-archive-copy-weekly --location asia-northeast1 --project "$PROJECT_ID"
 ```

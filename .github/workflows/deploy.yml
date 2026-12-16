@@ -302,6 +302,11 @@ jobs:
         # 以前の mail-archive-copy-weekly は、デプロイ用 SA に消す権限が無いので、手で消す（docs/setup.md）。
         # デプロイ用 SA には読む・作る・変える権限だけを付ける（消す・止めるは付けない）。
         # update は指定した項目だけを変えるので、手で一時停止したジョブは止まったまま。
+        # 起動（run.googleapis.com への POST）が一時的に失敗しても、その時刻の予定を飛ばさないよう
+        # 30 秒・1 分・2 分と間をあけて 3 回までやり直す（既定ではやり直さない。--max-retry-duration は置かない。
+        # 置くと回数と時間の両方を使い切るまで続くため）。起動専用のジョブは起動の時刻をいちばん近い 0 分に丸める
+        # （30 分までのずれ）ので、やり直しても同じ時刻の予定になる。起動はできていたのに応答が失敗に見えたときは、
+        # 同じ時刻に 2 回起動しうる（app/mail_archive/trigger_job.py）。
         # Artifact Registry のクリーンアップポリシーの後に置き、ここで失敗してもそちらは当たるように
         # する。逆にそちらが失敗してもここは行う（!cancelled()）。ジョブのデプロイに失敗したときは行わない
         # （起動専用のジョブが無いまま Scheduler を向け替えて、毎時失敗し続けないように）。
@@ -338,6 +343,9 @@ jobs:
             --http-method POST \
             --uri "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/asia-northeast1/jobs/mail-archive-trigger:run" \
             --oauth-service-account-email "$SCHED_SA" \
+            --max-retry-attempts 3 \
+            --min-backoff 30s \
+            --max-backoff 2m \
             --quiet
           rm -f "$err"
 
