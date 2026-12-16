@@ -299,6 +299,9 @@ def save_settings(body: dict = Body(default={}), user: User = Depends(require_in
         "drive_export_enabled": drive_export,
         "drive_export_target": drive_target,
         "password_set": True,
+        # 書き出しのジョブは、その日の分を終えた人を次の日まで飛ばす。その後に保存し直した人（パスワードを直した・
+        # 書き出し先を選び直したなど）は、この時刻を見て次の毎時の回で処理する（drive_export_job.not_due_reason）。
+        "saved_at": datetime.now(UTC),
         "removed": False,  # 保存の途中で設定を消されても、印の上に書いた設定をふつうの設定に戻す
     }
     if current.get("removed"):

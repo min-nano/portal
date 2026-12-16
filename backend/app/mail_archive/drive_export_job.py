@@ -1,6 +1,8 @@
 """Google ドライブへの書き出しのジョブ（python -m app.mail_archive.drive_export_job）。
 
-起動専用のジョブ（trigger_job）が 1 日 1 回起動する。設定で書き出しを有効にした利用者について:
+起動専用のジョブ（trigger_job）が、毎朝 EXPORT_HOUR 時（日本時間）から毎時起動する。利用者ごとに書き出すのは
+1 日 1 回で、その日（EXPORT_HOUR 時から）の処理を終えた人は次の日まで飛ばす（not_due_reason）。起動に失敗して
+抜けた回を、次の毎時の回で取り戻すため。設定で書き出しを有効にした利用者について:
 
   1. IMAP の受信トレイ・設定で取り込むフォルダにしたもの（送信済み・すべてのメール）・ゴミ箱を
      読み取り専用で開き、
@@ -19,10 +21,12 @@ drive_export_folder_drive（共有ドライブの id）に残す（選んだフ�
 書き出しを無効に戻した（フォルダの選択を外した場合も含む）利用者で、フォルダが残っている人は、古いファイルを消すだけを行う（cleanup_user）。
 
 コピー・削除のジョブの処理中の印は取らない。メールを読むだけで、移したり消したりしないので、
-同じ利用者のコピーや削除と同時に動いても互いに困らない。この書き出しが 2 つ同時に動いた
-とき（手で起動したときだけ起こる）は、同じメールを 2 回書くことがあるが、消える日に一緒に消える。
+同じ利用者のコピーや削除と同時に動いても互いに困らない。毎時の次の回が、前の回の終わらないうちに
+同じ人を処理しないよう、書き出しの処理中の印（drive_export_running_until）を置く。この書き出しが 2 つ同時に動いた
+とき（手で起動したときと、Scheduler のやり直しで起動専用のジョブが同じ時刻に 2 回動き、印を置く前に同じ人を読んだとき）は、同じメールを 2 回書くことがあるが、消える日に一緒に消える。
 """
 
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -33,12 +37,20 @@ from . import common, drive_export, imap, passwords, store
 
 # 1 回の実行で使ってよい時間（秒）。ジョブのタスクの時間の上限（1 時間。deploy.yml）より短くとる。
 TIME_BUDGET_SECONDS = 40 * 60
-# 設定を消してから、その印を消すまで待つ時間。ジョブのタスクの時間の上限（deploy.yml の --task-timeout）。
+# 設定を消してから、その印を消すまで待つ時間と、処理中の印（drive_export_running_until）が切れるまでの時間。
+# ジョブのタスクの時間の上限（deploy.yml の --task-timeout）。
 # 手で起動した実行と重なっていると、その実行が作ったフォルダを書き留める前に、印ごと消してしまうため。
 REMOVED_GRACE = timedelta(hours=1, minutes=15)  # 時計のずれも見込む
 MAX_DELETE_FAILURES = 3  # 1 つのフォルダで消せなかったら、残りの古いファイルは次の回に（Drive の障害で時間を使い切らない）
 INBOX = {"name": "INBOX", "label": "受信トレイ", "kind": "inbox"}
 TRASH_LABEL = "ゴミ箱"
+# 毎朝の書き出しの時刻（日本時間）。deploy.yml の起動専用のジョブの表は、この時から毎時起動する（そろえること）。
+EXPORT_HOUR = 6
+# 1 日に続けて失敗してよい回数。超えたら次の日まで飛ばす（パスワードが違うときに、毎時 IMAP へのログインに
+# 失敗し続けて、メールのサービスに止められないように）。
+MAX_TRIES_PER_DAY = 3
+# 手で起動するときに、その日の分を終えた人も処理させる環境変数（値は 1。docs/tools/imap-gmail-archive.md）。
+FORCE_ENV = "MAIL_ARCHIVE_EXPORT_FORCE"
 
 
 def _now() -> datetime:
@@ -53,6 +65,63 @@ def is_enabled(settings: dict) -> bool:
         and settings.get("password_set")
         and settings.get("host")
     )
+
+
+def day_start(now: datetime) -> datetime:
+    """今の回が属する日の始まり（いちばん近い過去の、日本時間の EXPORT_HOUR 時の 30 分前）。
+
+    起動専用のジョブは起動の時刻をいちばん近い 0 分に丸める（trigger_job.slot）ので、EXPORT_HOUR 時の回が
+    少し早く始まっても、その日の回として数えるため。
+    """
+    local = now.astimezone(common.TOKYO)
+    start = local.replace(hour=EXPORT_HOUR, minute=0, second=0, microsecond=0) - timedelta(minutes=30)
+    return start if start <= local else start - timedelta(days=1)
+
+
+def not_due_reason(settings: dict, now: datetime) -> str | None:
+    """今回この人を処理しない理由（ログに出す）。処理するときは None。
+
+    その日（day_start から）にもう処理を終えた人は、次の日まで飛ばす。その後に設定を保存し直した人（saved_at。
+    パスワードを直した・書き出しを有効にした・書き出し先を選び直したなど）と、前回が途中で終わった人は、次の回で
+    処理する。失敗した人は、その日に続けて MAX_TRIES_PER_DAY 回失敗するまで次の回でやり直す。
+    """
+    last = settings.get("drive_export") or {}
+    started = last.get("started_at")
+    if not isinstance(started, datetime) or started < day_start(now):
+        return None
+    if _saved_since(settings, started):
+        return None
+    if last.get("error"):  # 途中で終わった上に失敗した回も、回数で止める
+        if (last.get("tries") or 1) < MAX_TRIES_PER_DAY:
+            return None
+        return f"今日は {MAX_TRIES_PER_DAY} 回続けて失敗したので、次の日まで飛ばします"
+    if last.get("incomplete"):
+        return None
+    return "今日の分は処理を終えているので、次の日まで飛ばします"
+
+
+def running_reason(settings: dict, now: datetime) -> str | None:
+    """ほかの実行がこの人を処理中なら、その理由（ログに出す）。毎時の回が、前の回の終わらないうちに始まったとき。"""
+    until = settings.get("drive_export_running_until")
+    if isinstance(until, datetime) and until > now:
+        return "ほかの実行が処理中なので飛ばします"
+    return None
+
+
+def _saved_since(settings: dict, started: datetime) -> bool:
+    """started の後に、画面で設定を保存し直したか。"""
+    saved = settings.get("saved_at")
+    return isinstance(saved, datetime) and saved > started
+
+
+def tries_today(settings: dict, now: datetime) -> int:
+    """今回が、その日に続けて何回目の試みか（前回がその日の失敗なら、その回数に 1 を足す）。"""
+    last = settings.get("drive_export") or {}
+    started = last.get("started_at")
+    if isinstance(started, datetime) and started >= day_start(now) and last.get("error"):
+        if not _saved_since(settings, started):  # 保存し直したら、数え直す
+            return (last.get("tries") or 1) + 1
+    return 1
 
 
 def needs_cleanup(settings: dict) -> bool:
@@ -422,25 +491,43 @@ def _forget(email: str) -> None:
 def run() -> int:
     """書き出しを有効にした利用者を順に処理する。終了コード（0）を返す。"""
     deadline = time.monotonic() + TIME_BUDGET_SECONDS
+    force = os.environ.get(FORCE_ENV, "").strip() == "1"
+    if force:
+        print("その日の分を終えた人も処理します（手で起動したとき）")
     for email, listed in store.list_users():
         if not is_enabled(listed) and not needs_cleanup(listed):
             if listed.get("removed"):
                 _forget(email)  # 書き出す前に設定を消した人（片付けるファイルが無い）
+            continue
+        reason = None if force else not_due_reason(listed, _now())
+        if reason:
+            print(f"{email}: {reason}")
             continue
         if time.monotonic() > deadline:
             print(f"{email}: 1 回の実行の時間を使い切ったので、次の回に回します")
             continue
         # 一覧を読んだ後に設定が変わった・消された場合に備え、読み直す。
         settings = store.get(email)
-        if is_enabled(settings):
+        reason = running_reason(settings, _now()) or (None if force else not_due_reason(settings, _now()))
+        if reason:  # 重なったほかの実行が処理中か、一覧を読んだ後に終えた
+            print(f"{email}: {reason}")
+            continue
+        exporting = is_enabled(settings)
+        if not exporting and not needs_cleanup(settings):
+            continue
+        # 処理中の印（毎時の次の回が、終わらないうちに同じ人を処理しないように）。結果と一緒に外す。
+        # 落ちて外せなくても、タスクの時間の上限の後には切れる。
+        if not store.update_existing(email, {"drive_export_running_until": _now() + REMOVED_GRACE}):
+            continue  # 読み直した後に設定が消された
+        if exporting:
             print(f"{email}: Google ドライブへの書き出しを始めます")
             status, folders = export_user(email, settings, _now(), deadline)
-        elif needs_cleanup(settings):
+        else:
             print(f"{email}: 書き出しをやめたので、古いファイルだけを消します")
             status, folders = cleanup_user(email, settings, _now())
-        else:
-            continue
-        update = {"drive_export": status, **folders}
+        if status["error"]:  # その日に続けて何回目の失敗か（not_due_reason が見る）
+            status["tries"] = tries_today(settings, status["started_at"])
+        update = {"drive_export": status, "drive_export_running_until": None, **folders}
         if not store.update_existing(email, update):
             print(f"{email}: 処理中に設定が消されたので、結果を書きませんでした")
             continue
