@@ -195,7 +195,13 @@ async function openSource(picked) {
     const blob = new Blob([bytes]);
     const size = bytes.length;
     showProgress(`「${picked.name}」の頁の大きさを見積もっています`, 0.6);
-    const { scans } = await findScanImages(bytes);
+    const { scans, reasons } = await findScanImages(bytes);
+    // pdf-lib で読めない PDF（暗号化など）は、pdf.js で開けても書き出せないので、分ける位置を
+    // 決める前に断る（読めないときは頁が 1 つも返らない）。
+    if (!scans.length) {
+      const [reason] = reasons.keys();
+      throw new Error(`${reason}。暗号化（パスワード保護）された PDF は、保護を外してから選んでください`);
+    }
     // pdf.js には、写さずに渡す（読み直すときは Blob から）。
     doc = await openPdf(bytes, { transfer: true, reload: async () => new Uint8Array(await blob.arrayBuffer()) });
     const labels = await doc.getPageLabels().catch(() => null);
@@ -212,8 +218,9 @@ async function openSource(picked) {
       pages,
       labelRanges: labelRanges(labels),
       labeled: Boolean(labels),
-      // 頁の位置 → 文字情報を読み終える約束（drawPage）。
-      fontsRead: new Map(),
+      // 文字情報を読んだ頁の位置と、頁を 1 つずつ読み・描く順番（drawPage）。
+      fontsRead: new Set(),
+      drawTurn: Promise.resolve(),
     };
     doc = null;
     log(`「${picked.name}」を開きました（${count} 頁、頁ラベル ${labels ? 'あり' : 'なし'}、${seconds(started)}）`);
@@ -399,14 +406,22 @@ function reconcile(list, items) {
  * 持つ PDF で、iPhone が落ちないように）。文字情報を読んでいない頁は、書体の名前が分からないので
  * 頁ごとに新しい書体 1 つと数え、全頁で同じ書体を使う本でも数頁ごとに手放して、描くたびに書体を
  * 読み直すことになる。読めなくても描く。
+ *
+ * 読むのと描くのは、頁ごとに 1 つずつ順に行う（帯の縮小画像を何十も頼んでも、読み・描きを一度に
+ * 頼まない。頼んだ読み・描きが済むまで書体を手放せないので、一度に頼むと、頁ごとに別の書体を
+ * 持つ PDF では、手放す前に書体が溜まる）。読んだ中身は持たない（読んだ頁だけを覚える）。
  */
 function drawPage(index, options) {
-  const { doc, fontsRead } = source;
-  if (!fontsRead.has(index)) fontsRead.set(index, readPageText(doc, index).catch(() => null));
-  return fontsRead
-    .get(index)
-    .then(() => renderPreview(doc, index, options))
-    .catch(() => '');
+  const current = source;
+  const run = current.drawTurn.then(async () => {
+    if (!current.fontsRead.has(index)) {
+      await readPageText(current.doc, index).catch(() => null);
+      current.fontsRead.add(index);
+    }
+    return renderPreview(current.doc, index, options);
+  });
+  current.drawTurn = run.catch(() => {});
+  return run.catch(() => '');
 }
 
 /** 縮小画像（描いていなければ描く。1 頁ずつ順に描く——pdf-source.js が並べる）。 */

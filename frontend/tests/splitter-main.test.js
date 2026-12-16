@@ -56,9 +56,14 @@ vi.mock('../src/pdf-book-merger/save-file.js', () => ({
   isMobile: (...args) => mocks.isMobile(...args),
 }));
 vi.mock('../src/pdf-book-merger/scan-images.js', () => ({
-  findScanImages: async (bytes) => ({
-    scans: specOf(bytes).pages.map((page) => (page.jpeg ? { images: [{ jpeg: new Uint8Array(page.jpeg) }] } : null)),
-  }),
+  findScanImages: async (bytes) => {
+    const spec = specOf(bytes);
+    if (spec.libError) return { scans: [], reasons: new Map([[`PDF を読めない（${spec.libError}）`, 1]]) };
+    return {
+      scans: spec.pages.map((page) => (page.jpeg ? { images: [{ jpeg: new Uint8Array(page.jpeg) }] } : null)),
+      reasons: new Map(),
+    };
+  },
 }));
 vi.mock('../src/pdf-book-merger/pdf-source.js', () => ({
   openPdf: async (bytes, options) => {
@@ -245,6 +250,14 @@ describe('分ける PDF を読む', () => {
     expect($('progress').hidden).toBe(true);
     choose('壊れた.pdf', pdf([page('a')], { unreadable: true }));
     await vi.waitFor(() => expect($('message').textContent).toBe('「壊れた.pdf」を読めませんでした（壊れています）。'));
+    // pdf.js で開けても、書き出しに使う pdf-lib で読めない（暗号化など）なら、分ける位置を決める前に断る。
+    choose('保護.pdf', pdf([page('a')], { libError: 'encrypted' }));
+    await vi.waitFor(() =>
+      expect($('message').textContent).toBe(
+        '「保護.pdf」を読めませんでした（PDF を読めない（encrypted）。暗号化（パスワード保護）された PDF は、保護を外してから選んでください）。'
+      )
+    );
+    expect($('planSection').hidden).toBe(true);
     // PDF でないファイルを選んだら知らせる。
     const text = new File(['x'], 'memo.txt', { type: 'text/plain' });
     Object.defineProperty($('localInput'), 'files', { value: [text], configurable: true });
@@ -539,8 +552,12 @@ describe('分ける位置を決める', () => {
     $('plan').querySelector('[data-edge="終わり"] .bs-thumb').click();
     await vi.waitFor(() => expect($('previewImage').getAttribute('src')).toBe('blob:a'));
     expect(mocks.readPageText).toHaveBeenCalledTimes(3);
-    const [first] = mocks.renderPreview.mock.invocationCallOrder;
-    expect(mocks.readPageText.mock.invocationCallOrder[0]).toBeLessThan(first);
+    // 1 頁ずつ、読んでから描く（読み・描きを一度に頼まない）。
+    const reads = mocks.readPageText.mock.invocationCallOrder;
+    const draws = mocks.renderPreview.mock.invocationCallOrder;
+    expect(reads[0]).toBeLessThan(draws[0]);
+    expect(draws[0]).toBeLessThan(reads[1]);
+    expect(draws[1]).toBeLessThan(reads[2]);
   });
 
   it('縮小画像を描けなければ、画像は出さない', async () => {
