@@ -1295,8 +1295,9 @@ def test_now_is_aware():
 
 
 TODAY = datetime(2026, 12, 11, 21, 0, tzinfo=UTC)  # NOW の日の始まり（日本時間 12 月 12 日 6 時）
-DONE_TODAY = {"started_at": TODAY, "finished_at": TODAY, "error": None, "incomplete": False}
+DONE_TODAY = {"started_at": TODAY, "finished_at": TODAY, "target": "f1", "error": None, "incomplete": False, "tries": 1}
 DONE_SETTINGS = {**SETTINGS, "drive_export_folder_id": "f1", "drive_export": DONE_TODAY}
+FAILED_TODAY = {**DONE_TODAY, "error": "パスワードがありません"}
 
 
 def test_the_day_starts_at_the_export_hour():
@@ -1312,10 +1313,15 @@ def test_the_day_starts_at_the_export_hour():
         SETTINGS,  # まだ書き出したことが無い
         {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": TODAY - timedelta(seconds=1)}},  # 前の日の分
         {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": "2026-12-12"}},  # 日時でない
-        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "error": "パスワードがありません"}},  # 失敗した
         {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "incomplete": True}},  # 途中で終わった
-        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "stopped": True}},  # 片付けだけの後に「する」にした
-        {**DONE_SETTINGS, "drive_export_folder_id": "f0"},  # 書き出し先を選び直した
+        {**DONE_SETTINGS, "drive_export": FAILED_TODAY},  # 失敗した（1 回目）
+        {**DONE_SETTINGS, "drive_export": {**FAILED_TODAY, "tries": None}},  # 回数の無い失敗
+        {**DONE_SETTINGS, "drive_export": {**FAILED_TODAY, "tries": 2}},  # 失敗した（2 回目）
+        # 片付けだけの後に「する」にした（片付けの回には書き出し先が無い）
+        {**DONE_SETTINGS, "drive_export": {"started_at": TODAY, "stopped": True, "error": None}},
+        {**DONE_SETTINGS, "drive_export_target": {"id": "f2"}},  # 書き出し先を選び直した
+        # 失敗し続けていても、書き出し先を選び直せば次の回で
+        {**DONE_SETTINGS, "drive_export_target": {"id": "f2"}, "drive_export": {**FAILED_TODAY, "tries": 3}},
     ],
 )
 def test_who_is_due_today(settings):
@@ -1323,11 +1329,23 @@ def test_who_is_due_today(settings):
 
 
 def test_who_is_done_for_today():
-    assert drive_export_job.not_due_reason(DONE_SETTINGS, NOW)
+    assert "処理を終えている" in drive_export_job.not_due_reason(DONE_SETTINGS, NOW)
+    failed = {**DONE_SETTINGS, "drive_export": {**FAILED_TODAY, "tries": 3}}
+    assert "3 回続けて失敗" in drive_export_job.not_due_reason(failed, NOW)
+    assert drive_export_job.not_due_reason(failed, NOW + timedelta(days=1)) is None  # 次の日はまた試す
     # 書き出しをやめた人の片付けも、その日に済んでいれば次の日まで飛ばす。
-    stopped = {"drive_export_folder_id": "f1", "drive_export": {**DONE_TODAY, "stopped": True}}
+    stopped = {"drive_export_folder_id": "f1", "drive_export": {"started_at": TODAY, "stopped": True, "error": None}}
     assert drive_export_job.not_due_reason(stopped, NOW)
     assert drive_export_job.not_due_reason(stopped, NOW + timedelta(days=1)) is None
+
+
+def test_tries_count_the_failures_in_a_row_on_the_same_day():
+    assert drive_export_job.tries_today(SETTINGS, NOW) == 1
+    assert drive_export_job.tries_today({"drive_export": FAILED_TODAY}, NOW) == 2
+    assert drive_export_job.tries_today({"drive_export": {**FAILED_TODAY, "tries": None}}, NOW) == 2
+    assert drive_export_job.tries_today({"drive_export": {**FAILED_TODAY, "tries": 2}}, NOW) == 3
+    assert drive_export_job.tries_today({"drive_export": DONE_TODAY}, NOW) == 1  # 前回は失敗していない
+    assert drive_export_job.tries_today({"drive_export": FAILED_TODAY}, NOW + timedelta(days=1)) == 1  # 次の日
 
 
 def test_the_hourly_runs_skip_whoever_is_done_for_today(world, capsys):
@@ -1335,3 +1353,20 @@ def test_the_hourly_runs_skip_whoever_is_done_for_today(world, capsys):
     assert drive_export_job.run() == 0
     assert world.updates == [] and world.checked == []
     assert "次の日まで飛ばします" in capsys.readouterr().out
+
+
+def test_a_forced_run_does_whoever_is_done_for_today(world, monkeypatch, capsys):
+    monkeypatch.setenv(drive_export_job.FORCE_ENV, "1")
+    world.users = {EMAIL: DONE_SETTINGS}
+    assert drive_export_job.run() == 0
+    assert world.checked == ["f1"] and "その日の分を終えた人も処理します" in capsys.readouterr().out
+    status = world.updates[0][1]["drive_export"]
+    assert status["target"] == "f1" and status["tries"] == 1
+
+
+def test_a_failure_records_how_many_times_in_a_row_it_failed(world):
+    world.password_error = "パスワードがありません"
+    world.users = {EMAIL: {**DONE_SETTINGS, "drive_export": {**FAILED_TODAY, "tries": 2}}}
+    drive_export_job.run()
+    status = world.updates[0][1]["drive_export"]
+    assert status["error"] == "パスワードがありません" and status["tries"] == 3
