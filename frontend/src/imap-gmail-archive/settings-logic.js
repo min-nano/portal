@@ -154,16 +154,19 @@ export function dryRunState(view) {
   return { disabled: false, hint: '' };
 }
 
+/** 書き出しに失敗したとき、いつやり直すか。その日に続けて 3 回失敗したら、ジョブは次の日まで飛ばす
+ *  （設定を保存し直せば、次の回でまた試す。app/mail_archive/drive_export_job.py の MAX_TRIES_PER_DAY・EXPORT_HOUR）。 */
+function driveExportRetry(result) {
+  return result.tries >= 3
+    ? '次の日の 6:00 の回でやり直します（設定を保存し直せば、次の回でやり直します）。'
+    : '次の回にやり直します。';
+}
+
 /**
  * Google ドライブへの書き出しの、前回の結果の 1 行。enabled は今の設定（書き出すかどうか）、
  * available は書き出しのジョブがこの環境に用意されているか。
  * 書き出しをやめた後は、ジョブが古いファイルだけを消していく（stopped）。
  */
-/** 書き出しに失敗したとき、いつやり直すか。その日に続けて 3 回失敗したら、ジョブは次の日まで飛ばす
- *  （設定を保存し直せば、次の回でまた試す。app/mail_archive/drive_export_job.py の MAX_TRIES_PER_DAY）。 */
-function driveExportRetry(result) {
-  return result.tries >= 3 ? '明日の 6:00 にやり直します（設定を保存し直せば、次の回にやり直します）。' : '次の回にやり直します。';
-}
 
 export function describeDriveExport(result, enabled, available = true) {
   // 書き出しを「する」に戻した直後は、やめていた間の片付けの結果が残っている。次の回まではまだ動いていない扱い。

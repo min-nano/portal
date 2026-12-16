@@ -681,6 +681,7 @@ def world(monkeypatch):
         files = []
         files_in = {}
         listed = []
+        marks = []
         list_errors = {}
         unreadable = set()
         binned = set()
@@ -740,7 +741,10 @@ def world(monkeypatch):
     def update_existing(email, values):
         if email not in w.users:
             return False
-        w.updates.append((email, values))
+        if list(values) == ["drive_export_running_until"]:
+            w.marks.append((email, values["drive_export_running_until"]))  # 処理中の印（結果とは別に数える）
+        else:
+            w.updates.append((email, values))
         return True
 
     monkeypatch.setattr(store, "update_existing", update_existing)
@@ -1387,3 +1391,50 @@ def test_a_failure_records_how_many_times_in_a_row_it_failed(world):
     drive_export_job.run()
     status = world.updates[0][1]["drive_export"]
     assert status["error"] == "パスワードがありません" and status["tries"] == 3
+
+
+def test_a_user_another_run_is_still_working_on_is_skipped(world, capsys):
+    """毎時の次の回が、前の回の終わらないうちに始まったら、処理中の人は飛ばす。"""
+    world.users = {EMAIL: {**SETTINGS, "drive_export_running_until": NOW + timedelta(minutes=1)}}
+    assert drive_export_job.run() == 0
+    assert world.updates == [] and world.marks == [] and world.checked == []
+    assert "ほかの実行が処理中なので飛ばします" in capsys.readouterr().out
+
+
+def test_the_running_mark_is_set_first_and_cleared_with_the_result(world):
+    # 切れた印（落ちた実行が残したもの）は気にしない。
+    world.users = {EMAIL: {**SETTINGS, "drive_export_running_until": NOW - timedelta(minutes=1)}}
+    drive_export_job.run()
+    assert world.marks == [(EMAIL, NOW + drive_export_job.REMOVED_GRACE)]
+    assert world.updates[0][1]["drive_export_running_until"] is None
+
+
+def test_no_mark_is_left_when_the_settings_go_after_the_reread(world, monkeypatch):
+    world.users = {EMAIL: SETTINGS}
+    monkeypatch.setattr(store, "update_existing", lambda email, values: False)  # 読み直した後に消された
+    assert drive_export_job.run() == 0
+    assert world.checked == []
+
+
+def test_a_user_who_is_neither_exporting_nor_cleaning_up_after_the_reread_gets_no_mark(world, monkeypatch):
+    world.users = {EMAIL: SETTINGS}
+    monkeypatch.setattr(store, "get", lambda email: {**SETTINGS, "drive_export_enabled": False})  # 読み直したら、やめていた
+    assert drive_export_job.run() == 0
+    assert world.marks == [] and world.updates == []
+
+
+def test_saving_again_starts_the_count_of_failures_over():
+    saved = {"saved_at": TODAY + timedelta(hours=1), "drive_export": {**FAILED_TODAY, "tries": 3}}
+    assert drive_export_job.tries_today(saved, NOW) == 1
+
+
+def test_a_run_that_ran_out_of_time_and_failed_is_still_limited():
+    both = {**DONE_SETTINGS, "drive_export": {**FAILED_TODAY, "incomplete": True, "tries": 3}}
+    assert "3 回続けて失敗" in drive_export_job.not_due_reason(both, NOW)
+
+
+def test_settings_removed_during_the_run_get_no_result(world, monkeypatch, capsys):
+    world.users = {EMAIL: SETTINGS}
+    monkeypatch.setattr(store, "update_existing", lambda email, values: "drive_export" not in values)  # 印の後に消された
+    assert drive_export_job.run() == 0
+    assert "結果を書きませんでした" in capsys.readouterr().out

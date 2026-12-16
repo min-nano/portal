@@ -258,7 +258,7 @@ describe('Google ドライブへの書き出し', () => {
     // その日に続けて 3 回失敗したら、次の日まで飛ばされる。
     expect(describeDriveExport({ ...done, error: 'ログインできません', tries: 3 }, true)).toBe(
       'Google ドライブへの書き出し（2026-12-13 06:00）: 失敗しました（ログインできません）。' +
-        '明日の 6:00 にやり直します（設定を保存し直せば、次の回にやり直します）。'
+        '次の日の 6:00 の回でやり直します（設定を保存し直せば、次の回でやり直します）。'
     );
   });
 
@@ -273,7 +273,7 @@ describe('Google ドライブへの書き出し', () => {
     expect(describeDriveExport({ ...stopped, error: '一覧を読めません' }, false)).toBe(
       'Google ドライブへの書き出し（2026-12-13 06:00）: 古いファイルを消せませんでした（一覧を読めません）。次の回にやり直します。'
     );
-    expect(describeDriveExport({ ...stopped, error: '一覧を読めません', tries: 3 }, false)).toContain('明日の 6:00 にやり直します');
+    expect(describeDriveExport({ ...stopped, error: '一覧を読めません', tries: 3 }, false)).toContain('次の日の 6:00 の回でやり直します');
     // 「する」に戻したら、次の回までは、まだ動いていない扱い。
     expect(describeDriveExport(stopped, true)).toContain('まだ動いていません');
   });

@@ -21,8 +21,9 @@ drive_export_folder_drive（共有ドライブの id）に残す（選んだフ�
 書き出しを無効に戻した（フォルダの選択を外した場合も含む）利用者で、フォルダが残っている人は、古いファイルを消すだけを行う（cleanup_user）。
 
 コピー・削除のジョブの処理中の印は取らない。メールを読むだけで、移したり消したりしないので、
-同じ利用者のコピーや削除と同時に動いても互いに困らない。この書き出しが 2 つ同時に動いた
-とき（手で起動したときと、Scheduler のやり直しで起動専用のジョブが同じ時刻に 2 回動いたとき）は、同じメールを 2 回書くことがあるが、消える日に一緒に消える。
+同じ利用者のコピーや削除と同時に動いても互いに困らない。毎時の次の回が、前の回の終わらないうちに
+同じ人を処理しないよう、書き出しの処理中の印（drive_export_running_until）を置く。この書き出しが 2 つ同時に動いた
+とき（手で起動したときと、Scheduler のやり直しで起動専用のジョブが同じ時刻に 2 回動き、印を置く前に同じ人を読んだとき）は、同じメールを 2 回書くことがあるが、消える日に一緒に消える。
 """
 
 import os
@@ -36,7 +37,8 @@ from . import common, drive_export, imap, passwords, store
 
 # 1 回の実行で使ってよい時間（秒）。ジョブのタスクの時間の上限（1 時間。deploy.yml）より短くとる。
 TIME_BUDGET_SECONDS = 40 * 60
-# 設定を消してから、その印を消すまで待つ時間。ジョブのタスクの時間の上限（deploy.yml の --task-timeout）。
+# 設定を消してから、その印を消すまで待つ時間と、処理中の印（drive_export_running_until）が切れるまでの時間。
+# ジョブのタスクの時間の上限（deploy.yml の --task-timeout）。
 # 手で起動した実行と重なっていると、その実行が作ったフォルダを書き留める前に、印ごと消してしまうため。
 REMOVED_GRACE = timedelta(hours=1, minutes=15)  # 時計のずれも見込む
 MAX_DELETE_FAILURES = 3  # 1 つのフォルダで消せなかったら、残りの古いファイルは次の回に（Drive の障害で時間を使い切らない）
@@ -87,16 +89,29 @@ def not_due_reason(settings: dict, now: datetime) -> str | None:
     started = last.get("started_at")
     if not isinstance(started, datetime) or started < day_start(now):
         return None
-    saved = settings.get("saved_at")
-    if isinstance(saved, datetime) and saved > started:
+    if _saved_since(settings, started):
         return None
-    if last.get("incomplete"):
-        return None
-    if last.get("error"):
+    if last.get("error"):  # 途中で終わった上に失敗した回も、回数で止める
         if (last.get("tries") or 1) < MAX_TRIES_PER_DAY:
             return None
         return f"今日は {MAX_TRIES_PER_DAY} 回続けて失敗したので、次の日まで飛ばします"
+    if last.get("incomplete"):
+        return None
     return "今日の分は処理を終えているので、次の日まで飛ばします"
+
+
+def running_reason(settings: dict, now: datetime) -> str | None:
+    """ほかの実行がこの人を処理中なら、その理由（ログに出す）。毎時の回が、前の回の終わらないうちに始まったとき。"""
+    until = settings.get("drive_export_running_until")
+    if isinstance(until, datetime) and until > now:
+        return "ほかの実行が処理中なので飛ばします"
+    return None
+
+
+def _saved_since(settings: dict, started: datetime) -> bool:
+    """started の後に、画面で設定を保存し直したか。"""
+    saved = settings.get("saved_at")
+    return isinstance(saved, datetime) and saved > started
 
 
 def tries_today(settings: dict, now: datetime) -> int:
@@ -104,7 +119,8 @@ def tries_today(settings: dict, now: datetime) -> int:
     last = settings.get("drive_export") or {}
     started = last.get("started_at")
     if isinstance(started, datetime) and started >= day_start(now) and last.get("error"):
-        return (last.get("tries") or 1) + 1
+        if not _saved_since(settings, started):  # 保存し直したら、数え直す
+            return (last.get("tries") or 1) + 1
     return 1
 
 
@@ -492,20 +508,25 @@ def run() -> int:
             continue
         # 一覧を読んだ後に設定が変わった・消された場合に備え、読み直す。
         settings = store.get(email)
-        reason = None if force else not_due_reason(settings, _now())
-        if reason:  # 重なったほかの実行が、一覧を読んだ後に終えた
+        reason = running_reason(settings, _now()) or (None if force else not_due_reason(settings, _now()))
+        if reason:  # 重なったほかの実行が処理中か、一覧を読んだ後に終えた
             print(f"{email}: {reason}")
             continue
-        if is_enabled(settings):
+        exporting = is_enabled(settings)
+        if not exporting and not needs_cleanup(settings):
+            continue
+        # 処理中の印（毎時の次の回が、終わらないうちに同じ人を処理しないように）。結果と一緒に外す。
+        # 落ちて外せなくても、タスクの時間の上限の後には切れる。
+        if not store.update_existing(email, {"drive_export_running_until": _now() + REMOVED_GRACE}):
+            continue  # 読み直した後に設定が消された
+        if exporting:
             print(f"{email}: Google ドライブへの書き出しを始めます")
             status, folders = export_user(email, settings, _now(), deadline)
-        elif needs_cleanup(settings):
+        else:
             print(f"{email}: 書き出しをやめたので、古いファイルだけを消します")
             status, folders = cleanup_user(email, settings, _now())
-        else:
-            continue
         status["tries"] = tries_today(settings, status["started_at"])
-        update = {"drive_export": status, **folders}
+        update = {"drive_export": status, "drive_export_running_until": None, **folders}
         if not store.update_existing(email, update):
             print(f"{email}: 処理中に設定が消されたので、結果を書きませんでした")
             continue
