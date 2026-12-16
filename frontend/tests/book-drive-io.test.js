@@ -86,6 +86,12 @@ describe('downloadDriveFile', () => {
     expect(progress.at(-1)).toEqual([25, 25]);
   });
 
+  it('ほかのツール（PDF 分割ツール）は、自分の API でトークンを受け取る', async () => {
+    const bytes = await downloadDriveFile({ id: 'scan/1', name: 'a.pdf' }, { toolApi: '/api/tools/pdf-book-splitter' });
+    expect([...bytes]).toEqual([...DATA]);
+    expect(apiGet).toHaveBeenCalledWith('/api/tools/pdf-book-splitter/files/scan%2F1');
+  });
+
   it('大きさが分かったら、読み始める前に大きさの枠を待つ', async () => {
     let admit;
     const reserve = vi.fn(() => new Promise((resolve) => (admit = resolve)));

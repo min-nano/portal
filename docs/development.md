@@ -189,6 +189,10 @@ frontend/                     # Firebase Hosting に載せる SPA (Vite)
     merge.js                  # pdf-lib で頁をそのまま写して結合（文書の情報・頁ラベル・頁の指紋）
     verify.js                 # 結合した PDF を読み直して、元の頁と突き合わせる
     drive-download.js         # Drive の PDF を読む（読み取り専用のトークンで、Drive から直接）
+  src/pdf-book-splitter/      # PDF の分割（PDF の読み書きは pdf-book-merger のものを使う）
+    split.js                  # 分けたファイルの頁の範囲・名前・頁ラベル・上限と、「分ける位置」の欄の読み方
+    labels.js                 # pdf.js が返す頁ごとの頁ラベルを、頁ラベルの範囲に戻す
+    zip.js                    # 分けたファイルを縮めずに 1 つの ZIP にまとめる
 backend/                      # Cloud Run サービス (FastAPI)
   app/main.py                 # 組み立て（土台のルート・失敗の返し方・ツールの取り付け）
   app/portal_sdk.py           # 土台がツールへ貸し出すもの（認証・代理・共有設定・雛形の設定・
@@ -197,6 +201,7 @@ backend/                      # Cloud Run サービス (FastAPI)
   app/tools/__init__.py       # 載せるツールの一覧（ここだけがツールを知っている）
   app/tools/<ツール名>.py      # ツールごとの API ルーター（/api/tools/<id>/**）
   app/tools/pdf_book_merger.py # Drive の PDF を確かめ、読み取り専用の代理トークンを渡す（中身は通さない）
+  app/tools/pdf_book_splitter.py # 同上（PDF 結合ツールの処理を使う）
   app/tools/remote_inspection_mail.py # 案内文の雛形・読み取りの設定（テキストへの書き出し）・Microsoft の設定・Teams 会議の作成
   app/tools/imap_gmail_archive.py # メールの取り込みの設定・接続の確認・削除の承認
   app/mail_archive/           # メールの取り込みの IMAP・Gmail・Secret Manager と、2 つの Cloud Run ジョブの入口
