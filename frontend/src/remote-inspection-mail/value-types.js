@@ -40,13 +40,15 @@ function nearestYear(m, d, today) {
   return year;
 }
 
-// 日付の後ろの時刻（「 12:00」「（火）12：00」「T12:00」「12時00分」）。
-const TIME_AFTER = /^[^\d\n]{0,8}?(\d{1,2})[:時](\d{2})/;
+// 日付の後ろの時刻（「 12:00」「（火）12：00」「T12:00」「12時00分」「10時5分」「9時半」、
+// 分の無い「10時～」は 10:00）。「2時間」は長さなので時刻として読まない。
+const TIME_AFTER = /^[^\d\n]{0,8}?(\d{1,2})(?::(\d{2})|時(?!間)(?:(\d{1,2})分|(\d{2})|(半))?)/;
 
 function timeAfter(rest) {
   const match = TIME_AFTER.exec(rest);
   if (!match) return {};
-  const [hh, mm] = [Number(match[1]), Number(match[2])];
+  const hh = Number(match[1]);
+  const mm = match[5] ? 30 : Number(match[2] ?? match[3] ?? match[4] ?? 0);
   return hh <= 23 && mm <= 59 ? { hh, mm } : {};
 }
 

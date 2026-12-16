@@ -31,6 +31,15 @@ describe('日時', () => {
     expect(parseDateTime('6/1', TODAY)).toBe('2026-06-01');
   });
 
+  it('分の無い「10時」・「9時半」・「10時5分」も時刻として読む。「2時間」は時刻ではない', () => {
+    expect(parseDateTime('配筋検査：12/4（金）10時～', TODAY)).toBe('2026-12-04 10:00');
+    expect(parseDateTime('12/4 9時半', TODAY)).toBe('2026-12-04 09:30');
+    expect(parseDateTime('12/4 10時5分', TODAY)).toBe('2026-12-04 10:05');
+    expect(parseDateTime('12/4 10時30', TODAY)).toBe('2026-12-04 10:30');
+    expect(parseDateTime('12/4 10時2棟続けて', TODAY)).toBe('2026-12-04 10:00');
+    expect(parseDateTime('12/4 2時間ほど', TODAY)).toBe('2026-12-04');
+  });
+
   it('ありえない日付は飛ばして次を探す。ありえない時刻は時刻なし', () => {
     expect(parseDateTime('2026/13/40 と 2026/12/5', TODAY)).toBe('2026-12-05');
     expect(parseDateTime('2/30 のあと 3/1', TODAY)).toBe('2027-03-01');
