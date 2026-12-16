@@ -66,24 +66,29 @@ def is_enabled(settings: dict) -> bool:
 
 
 def day_start(now: datetime) -> datetime:
-    """今の回が属する日の始まり（いちばん近い過去の、日本時間の EXPORT_HOUR 時）。"""
+    """今の回が属する日の始まり（いちばん近い過去の、日本時間の EXPORT_HOUR 時の 30 分前）。
+
+    起動専用のジョブは起動の時刻をいちばん近い 0 分に丸める（trigger_job.slot）ので、EXPORT_HOUR 時の回が
+    少し早く始まっても、その日の回として数えるため。
+    """
     local = now.astimezone(common.TOKYO)
-    start = local.replace(hour=EXPORT_HOUR, minute=0, second=0, microsecond=0)
+    start = local.replace(hour=EXPORT_HOUR, minute=0, second=0, microsecond=0) - timedelta(minutes=30)
     return start if start <= local else start - timedelta(days=1)
 
 
 def not_due_reason(settings: dict, now: datetime) -> str | None:
     """今回この人を処理しない理由（ログに出す）。処理するときは None。
 
-    その日（day_start から）にもう処理を終えた人は、次の日まで飛ばす。その後に書き出しを有効にした・書き出し先を
-    選び直した人（前回の書き出し先 target が今の選択と違う。片付けだけの回には target が無い）と、前回が途中で
-    終わった人は、次の回で処理する。失敗した人は、その日に続けて MAX_TRIES_PER_DAY 回失敗するまで次の回でやり直す。
+    その日（day_start から）にもう処理を終えた人は、次の日まで飛ばす。その後に設定を保存し直した人（saved_at。
+    パスワードを直した・書き出しを有効にした・書き出し先を選び直したなど）と、前回が途中で終わった人は、次の回で
+    処理する。失敗した人は、その日に続けて MAX_TRIES_PER_DAY 回失敗するまで次の回でやり直す。
     """
     last = settings.get("drive_export") or {}
     started = last.get("started_at")
     if not isinstance(started, datetime) or started < day_start(now):
         return None
-    if is_enabled(settings) and settings["drive_export_target"].get("id") != last.get("target"):
+    saved = settings.get("saved_at")
+    if isinstance(saved, datetime) and saved > started:
         return None
     if last.get("incomplete"):
         return None
@@ -195,7 +200,6 @@ def export_user(email: str, settings: dict, now: datetime, deadline: float) -> t
     status = {
         "started_at": now,
         "finished_at": None,
-        "target": settings["drive_export_target"]["id"],  # この回の書き出し先（選び直したかを not_due_reason が見る）
         "since": since.isoformat(),
         "written": 0,
         "already": 0,
@@ -488,6 +492,10 @@ def run() -> int:
             continue
         # 一覧を読んだ後に設定が変わった・消された場合に備え、読み直す。
         settings = store.get(email)
+        reason = None if force else not_due_reason(settings, _now())
+        if reason:  # 重なったほかの実行が、一覧を読んだ後に終えた
+            print(f"{email}: {reason}")
+            continue
         if is_enabled(settings):
             print(f"{email}: Google ドライブへの書き出しを始めます")
             status, folders = export_user(email, settings, _now(), deadline)

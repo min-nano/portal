@@ -1294,34 +1294,41 @@ def test_now_is_aware():
     assert drive_export_job._now().tzinfo is UTC
 
 
-TODAY = datetime(2026, 12, 11, 21, 0, tzinfo=UTC)  # NOW の日の始まり（日本時間 12 月 12 日 6 時）
-DONE_TODAY = {"started_at": TODAY, "finished_at": TODAY, "target": "f1", "error": None, "incomplete": False, "tries": 1}
+TODAY = datetime(2026, 12, 11, 21, 0, tzinfo=UTC)  # NOW の日の 6 時の回（日本時間 12 月 12 日 6 時）
+DAY_START = TODAY - timedelta(minutes=30)  # その日の始まり（5 時 30 分）
+DONE_TODAY = {"started_at": TODAY, "finished_at": TODAY, "error": None, "incomplete": False, "tries": 1}
 DONE_SETTINGS = {**SETTINGS, "drive_export_folder_id": "f1", "drive_export": DONE_TODAY}
 FAILED_TODAY = {**DONE_TODAY, "error": "パスワードがありません"}
 
 
-def test_the_day_starts_at_the_export_hour():
-    assert drive_export_job.day_start(NOW) == TODAY  # 10 時は、その日の 6 時から
-    assert drive_export_job.day_start(TODAY) == TODAY  # 6 時ちょうどは、その日
-    early = datetime(2026, 12, 11, 20, 59, tzinfo=UTC)  # 日本時間 12 月 12 日 5 時 59 分は、前の日の 6 時から
-    assert drive_export_job.day_start(early) == TODAY - timedelta(days=1)
+def test_the_day_starts_half_an_hour_before_the_export_hour():
+    assert drive_export_job.day_start(NOW) == DAY_START  # 10 時は、その日の 5 時 30 分から
+    assert drive_export_job.day_start(DAY_START) == DAY_START
+    early = DAY_START - timedelta(seconds=1)  # 5 時 29 分 59 秒は、前の日の 5 時 30 分から
+    assert drive_export_job.day_start(early) == DAY_START - timedelta(days=1)
+
+
+def test_a_slightly_early_six_oclock_run_counts_for_its_own_day():
+    early = TODAY - timedelta(seconds=10)  # 6 時の回が 5 時 59 分 50 秒に始まった
+    yesterday = {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": TODAY - timedelta(days=1)}}
+    assert drive_export_job.not_due_reason(yesterday, early) is None  # 前の日の分は、その日の分ではない
+    done_early = {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": early}}
+    assert drive_export_job.not_due_reason(done_early, TODAY + timedelta(hours=1))  # 7 時の回は飛ばす
 
 
 @pytest.mark.parametrize(
     "settings",
     [
         SETTINGS,  # まだ書き出したことが無い
-        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": TODAY - timedelta(seconds=1)}},  # 前の日の分
+        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": DAY_START - timedelta(seconds=1)}},  # 前の日の分
         {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": "2026-12-12"}},  # 日時でない
         {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "incomplete": True}},  # 途中で終わった
         {**DONE_SETTINGS, "drive_export": FAILED_TODAY},  # 失敗した（1 回目）
         {**DONE_SETTINGS, "drive_export": {**FAILED_TODAY, "tries": None}},  # 回数の無い失敗
         {**DONE_SETTINGS, "drive_export": {**FAILED_TODAY, "tries": 2}},  # 失敗した（2 回目）
-        # 片付けだけの後に「する」にした（片付けの回には書き出し先が無い）
-        {**DONE_SETTINGS, "drive_export": {"started_at": TODAY, "stopped": True, "error": None}},
-        {**DONE_SETTINGS, "drive_export_target": {"id": "f2"}},  # 書き出し先を選び直した
-        # 失敗し続けていても、書き出し先を選び直せば次の回で
-        {**DONE_SETTINGS, "drive_export_target": {"id": "f2"}, "drive_export": {**FAILED_TODAY, "tries": 3}},
+        {**DONE_SETTINGS, "saved_at": TODAY + timedelta(hours=3)},  # その後に設定を保存し直した
+        # 失敗し続けていても、設定を保存し直せば次の回で
+        {**DONE_SETTINGS, "saved_at": TODAY + timedelta(hours=3), "drive_export": {**FAILED_TODAY, "tries": 3}},
     ],
 )
 def test_who_is_due_today(settings):
@@ -1330,6 +1337,8 @@ def test_who_is_due_today(settings):
 
 def test_who_is_done_for_today():
     assert "処理を終えている" in drive_export_job.not_due_reason(DONE_SETTINGS, NOW)
+    saved_before = {**DONE_SETTINGS, "saved_at": TODAY - timedelta(hours=1)}  # 保存は、その日の回より前
+    assert drive_export_job.not_due_reason(saved_before, NOW)
     failed = {**DONE_SETTINGS, "drive_export": {**FAILED_TODAY, "tries": 3}}
     assert "3 回続けて失敗" in drive_export_job.not_due_reason(failed, NOW)
     assert drive_export_job.not_due_reason(failed, NOW + timedelta(days=1)) is None  # 次の日はまた試す
@@ -1355,13 +1364,21 @@ def test_the_hourly_runs_skip_whoever_is_done_for_today(world, capsys):
     assert "次の日まで飛ばします" in capsys.readouterr().out
 
 
+def test_a_user_another_run_finished_after_the_list_is_skipped(world, monkeypatch, capsys):
+    """一覧を読んだ後に、重なったほかの実行がその人を終えていたら、読み直した設定で飛ばす。"""
+    world.users = {EMAIL: SETTINGS}
+    monkeypatch.setattr(store, "get", lambda email: dict(DONE_SETTINGS))
+    assert drive_export_job.run() == 0
+    assert world.updates == [] and world.checked == []
+    assert "次の日まで飛ばします" in capsys.readouterr().out
+
+
 def test_a_forced_run_does_whoever_is_done_for_today(world, monkeypatch, capsys):
     monkeypatch.setenv(drive_export_job.FORCE_ENV, "1")
     world.users = {EMAIL: DONE_SETTINGS}
     assert drive_export_job.run() == 0
     assert world.checked == ["f1"] and "その日の分を終えた人も処理します" in capsys.readouterr().out
-    status = world.updates[0][1]["drive_export"]
-    assert status["target"] == "f1" and status["tries"] == 1
+    assert world.updates[0][1]["drive_export"]["tries"] == 1
 
 
 def test_a_failure_records_how_many_times_in_a_row_it_failed(world):
