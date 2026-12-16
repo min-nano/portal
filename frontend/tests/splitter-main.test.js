@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   zipError: null,
   openOptions: null,
   labelsGate: null,
+  releasesGate: null,
   prepare: null,
 }));
 
@@ -75,7 +76,10 @@ vi.mock('../src/pdf-book-merger/pdf-source.js', () => ({
     };
   },
   closePdf: (...args) => mocks.closePdf(...args),
-  fontReleases: async (doc) => doc.spec.fontReleases ?? 0,
+  fontReleases: async (doc) => {
+    if (doc.spec.waitReleases) await mocks.releasesGate;
+    return doc.spec.fontReleases ?? 0;
+  },
   readPageText: (...args) => mocks.readPageText(...args),
   renderPreview: (...args) => mocks.renderPreview(...args),
 }));
@@ -821,6 +825,23 @@ describe('分けて保存する', () => {
       expect($('message').textContent).toBe('書き出している間に分け方が変わりました。もう一度「分けて検証する」を押してください。')
     );
     expect($('zipBtn').disabled).toBe(true);
+  });
+
+  it('書体を手放し終えるのを待っている間に分け方が変わっても、捨てる', async () => {
+    let release;
+    mocks.releasesGate = new Promise((resolve) => (release = resolve));
+    choose('本.pdf', pdf([page('a'), page('b')], { waitReleases: true }));
+    await opened();
+    $('splitBtn').click();
+    await vi.waitFor(() => expect(mocks.pageDigests).toHaveBeenCalled());
+    await flush();
+    cutAt('2');
+    release();
+    await vi.waitFor(() =>
+      expect($('message').textContent).toBe('書き出している間に分け方が変わりました。もう一度「分けて検証する」を押してください。')
+    );
+    expect($('zipBtn').disabled).toBe(true);
+    expect($('verifyResult').hidden).toBe(true);
   });
 
   it('ZIP にまとめられなければ（合計が 4 GB を超えるなど）知らせる', async () => {

@@ -887,6 +887,9 @@ async function splitAndVerify() {
       const crc = await checksum(bytes);
       outputs.push({ ...part, data, size: bytes.length, crc, ok: sameDigests(digests, results[k].digests), actual: digests.length });
     }
+    // 頁ごとに別の書体を持つ PDF で、縮小画像などを描くときに読んだ書体を手放した回数（pdf-source.js の
+    // noteFonts。手放している最中なら終えるのを待つので、分け方が変わったかを確かめる前に聞く）。
+    const releases = await fontReleases(from.doc);
     // 書き出している間に、分ける PDF・分ける位置・名前が変わったら、その結果は使わない。
     if (source !== from || planKey() !== key) {
       log('書き出している間に分け方が変わったので、書き出したファイルを捨てました');
@@ -894,8 +897,6 @@ async function splitAndVerify() {
       return;
     }
     output = { key, parts: outputs };
-    // 頁ごとに別の書体を持つ PDF で、縮小画像などを描くときに読んだ書体を手放した回数（pdf-source.js の noteFonts）。
-    const releases = await fontReleases(source.doc);
     log(`分けて確かめました（${count} ファイル、${seconds(started)}${releases ? `。読んだ書体を ${releases} 回手放しました` : ''}）`);
     renderVerify();
     renderDownloads();
