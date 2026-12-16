@@ -60,7 +60,8 @@ vi.mock('../src/pdf-book-merger/scan-images.js', () => ({
     const spec = specOf(bytes);
     if (spec.libError) return { scans: [], reasons: new Map([[`PDF を読めない（${spec.libError}）`, 1]]) };
     return {
-      scans: spec.pages.map((page) => (page.jpeg ? { images: [{ jpeg: new Uint8Array(page.jpeg) }] } : null)),
+      scans: spec.pages.slice(spec.missingPages ?? 0).map((page) => (page.jpeg ? { images: [{ jpeg: new Uint8Array(page.jpeg) }] } : null)),
+      softMasks: spec.pages.slice(spec.missingPages ?? 0).map((page) => page.softMasks ?? 0),
       reasons: new Map(),
     };
   },
@@ -258,6 +259,11 @@ describe('分ける PDF を読む', () => {
       )
     );
     expect($('planSection').hidden).toBe(true);
+    // 頁の数が pdf.js と pdf-lib で違えば、書き出せない頁が出るので断る。
+    choose('壊れかけ.pdf', pdf([page('a'), page('b'), page('c')], { missingPages: 1 }));
+    await vi.waitFor(() =>
+      expect($('message').textContent).toBe('「壊れかけ.pdf」を読めませんでした（頁の数が読み方によって違います（3 頁と 2 頁））。')
+    );
     // PDF でないファイルを選んだら知らせる。
     const text = new File(['x'], 'memo.txt', { type: 'text/plain' });
     Object.defineProperty($('localInput'), 'files', { value: [text], configurable: true });
@@ -558,6 +564,16 @@ describe('分ける位置を決める', () => {
     expect(reads[0]).toBeLessThan(draws[0]);
     expect(draws[0]).toBeLessThan(reads[1]);
     expect(draws[1]).toBeLessThan(reads[2]);
+  });
+
+  it('ソフトマスクの数を渡して描く（JPEG のまま描ける頁は数えない）', async () => {
+    choose('本.pdf', pdf([page('a', { softMasks: 300 }), page('b', { softMasks: 300, jpeg: 10 })]));
+    await opened();
+    await vi.waitFor(() => expect(mocks.renderPreview).toHaveBeenCalled());
+    expect(mocks.renderPreview.mock.calls[0].slice(1)).toEqual([0, { longSide: 240, softMasks: 300 }]);
+    cutAt('2');
+    await vi.waitFor(() => expect(mocks.renderPreview).toHaveBeenCalledTimes(2));
+    expect(mocks.renderPreview.mock.calls[1].slice(1)).toEqual([1, { longSide: 240, softMasks: 0 }]);
   });
 
   it('縮小画像を描けなければ、画像は出さない', async () => {

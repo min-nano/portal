@@ -195,7 +195,7 @@ async function openSource(picked) {
     const blob = new Blob([bytes]);
     const size = bytes.length;
     showProgress(`「${picked.name}」の頁の大きさを見積もっています`, 0.6);
-    const { scans, reasons } = await findScanImages(bytes);
+    const { scans, softMasks, reasons } = await findScanImages(bytes);
     // pdf-lib で読めない PDF（暗号化など）は、pdf.js で開けても書き出せないので、分ける位置を
     // 決める前に断る（読めないときは頁が 1 つも返らない）。
     if (!scans.length) {
@@ -208,8 +208,17 @@ async function openSource(picked) {
     // 読んでいる間に選び直されたら、使わない（閉じるのは catch）。
     if (run !== generation) throw new Error('選び直されました');
     const count = doc.numPages;
+    // 頁を数えるのは pdf.js、書き出すのは pdf-lib なので、頁の数が食い違う（壊れかけた PDF を
+    // pdf.js が読み直したなど）なら、書き出せない頁が出るので断る。
+    if (scans.length !== count) throw new Error(`頁の数が読み方によって違います（${count} 頁と ${scans.length} 頁）`);
     const sizes = pageBytes(size, scans, count);
-    const pages = sizes.map((bytes, index) => ({ label: labels?.[index] ?? null, bytes }));
+    // softMasks は頁のソフトマスクの数（pdf-source.js の renderPreview に渡す。多い頁は粗く描き、
+    // iPhone・iPad では帯に分けて描く。JPEG のまま描ける頁は数えない）。
+    const pages = sizes.map((bytes, index) => ({
+      label: labels?.[index] ?? null,
+      bytes,
+      softMasks: scans[index] ? 0 : softMasks[index],
+    }));
     source = {
       name: picked.name,
       blob,
@@ -418,7 +427,7 @@ function drawPage(index, options) {
       await readPageText(current.doc, index).catch(() => null);
       current.fontsRead.add(index);
     }
-    return renderPreview(current.doc, index, options);
+    return renderPreview(current.doc, index, { ...options, softMasks: current.pages[index].softMasks });
   });
   current.drawTurn = run.catch(() => {});
   return run.catch(() => '');
