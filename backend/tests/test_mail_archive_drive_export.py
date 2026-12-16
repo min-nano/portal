@@ -1136,7 +1136,7 @@ def test_a_failed_cleanup_keeps_the_folder_for_the_next_run(world):
     assert update["drive_export_folder_id"] == "f1" and "一覧を読めません" in update["drive_export"]["error"]
 
 
-def test_files_in_the_previous_folder_are_still_deleted_after_a_change(world):
+def test_files_in_the_previous_folder_are_still_deleted_after_a_change(world, monkeypatch):
     """書き出し先を変えても、前のフォルダにジョブが書いたファイルは 7 日で消し、無くなったら忘れる。"""
     one = drive_export.mail_id("INBOX", mail(1, key(1)), 7)
     old = (NOW - timedelta(days=8)).isoformat()
@@ -1159,6 +1159,7 @@ def test_files_in_the_previous_folder_are_still_deleted_after_a_change(world):
     # 残りも古くなれば消して、前のフォルダを忘れる（フォルダそのものは残す）。
     world.files_in["f1"] = [mine(id="f1-new", name=f"20261211-0900_{one}.json", createdTime=old)]
     world.users[EMAIL] = {**world.users[EMAIL], **update}
+    monkeypatch.setattr(drive_export_job, "_now", lambda: NOW + timedelta(days=1))  # 次の日の回
     drive_export_job.run()
     assert world.deleted == ["f1-old", "f1-new"]
     assert world.updates[-1][1]["drive_export_old_folders"] == []
@@ -1291,3 +1292,46 @@ def test_an_old_file_that_cannot_be_deleted_does_not_stop_the_export(world, monk
 
 def test_now_is_aware():
     assert drive_export_job._now().tzinfo is UTC
+
+
+TODAY = datetime(2026, 12, 11, 21, 0, tzinfo=UTC)  # NOW の日の始まり（日本時間 12 月 12 日 6 時）
+DONE_TODAY = {"started_at": TODAY, "finished_at": TODAY, "error": None, "incomplete": False}
+DONE_SETTINGS = {**SETTINGS, "drive_export_folder_id": "f1", "drive_export": DONE_TODAY}
+
+
+def test_the_day_starts_at_the_export_hour():
+    assert drive_export_job.day_start(NOW) == TODAY  # 10 時は、その日の 6 時から
+    assert drive_export_job.day_start(TODAY) == TODAY  # 6 時ちょうどは、その日
+    early = datetime(2026, 12, 11, 20, 59, tzinfo=UTC)  # 日本時間 12 月 12 日 5 時 59 分は、前の日の 6 時から
+    assert drive_export_job.day_start(early) == TODAY - timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        SETTINGS,  # まだ書き出したことが無い
+        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": TODAY - timedelta(seconds=1)}},  # 前の日の分
+        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "started_at": "2026-12-12"}},  # 日時でない
+        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "error": "パスワードがありません"}},  # 失敗した
+        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "incomplete": True}},  # 途中で終わった
+        {**DONE_SETTINGS, "drive_export": {**DONE_TODAY, "stopped": True}},  # 片付けだけの後に「する」にした
+        {**DONE_SETTINGS, "drive_export_folder_id": "f0"},  # 書き出し先を選び直した
+    ],
+)
+def test_who_is_due_today(settings):
+    assert drive_export_job.not_due_reason(settings, NOW) is None
+
+
+def test_who_is_done_for_today():
+    assert drive_export_job.not_due_reason(DONE_SETTINGS, NOW)
+    # 書き出しをやめた人の片付けも、その日に済んでいれば次の日まで飛ばす。
+    stopped = {"drive_export_folder_id": "f1", "drive_export": {**DONE_TODAY, "stopped": True}}
+    assert drive_export_job.not_due_reason(stopped, NOW)
+    assert drive_export_job.not_due_reason(stopped, NOW + timedelta(days=1)) is None
+
+
+def test_the_hourly_runs_skip_whoever_is_done_for_today(world, capsys):
+    world.users = {EMAIL: DONE_SETTINGS}
+    assert drive_export_job.run() == 0
+    assert world.updates == [] and world.checked == []
+    assert "次の日まで飛ばします" in capsys.readouterr().out

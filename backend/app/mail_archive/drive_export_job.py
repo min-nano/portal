@@ -1,6 +1,8 @@
 """Google ドライブへの書き出しのジョブ（python -m app.mail_archive.drive_export_job）。
 
-起動専用のジョブ（trigger_job）が 1 日 1 回起動する。設定で書き出しを有効にした利用者について:
+起動専用のジョブ（trigger_job）が、毎朝 EXPORT_HOUR 時（日本時間）から毎時起動する。利用者ごとに書き出すのは
+1 日 1 回で、その日（EXPORT_HOUR 時から）の処理を終えた人は次の日まで飛ばす（not_due_reason）。起動に失敗して
+抜けた回を、次の毎時の回で取り戻すため。設定で書き出しを有効にした利用者について:
 
   1. IMAP の受信トレイ・設定で取り込むフォルダにしたもの（送信済み・すべてのメール）・ゴミ箱を
      読み取り専用で開き、
@@ -20,7 +22,7 @@ drive_export_folder_drive（共有ドライブの id）に残す（選んだフ�
 
 コピー・削除のジョブの処理中の印は取らない。メールを読むだけで、移したり消したりしないので、
 同じ利用者のコピーや削除と同時に動いても互いに困らない。この書き出しが 2 つ同時に動いた
-とき（手で起動したときと、Scheduler のやり直しで起動専用のジョブが 2 回動いたとき）は、同じメールを 2 回書くことがあるが、消える日に一緒に消える。
+とき（手で起動したときと、Scheduler のやり直しで起動専用のジョブが同じ時刻に 2 回動いたとき）は、同じメールを 2 回書くことがあるが、消える日に一緒に消える。
 """
 
 import sys
@@ -39,6 +41,8 @@ REMOVED_GRACE = timedelta(hours=1, minutes=15)  # 時計のずれも見込む
 MAX_DELETE_FAILURES = 3  # 1 つのフォルダで消せなかったら、残りの古いファイルは次の回に（Drive の障害で時間を使い切らない）
 INBOX = {"name": "INBOX", "label": "受信トレイ", "kind": "inbox"}
 TRASH_LABEL = "ゴミ箱"
+# 毎朝の書き出しの時刻（日本時間）。deploy.yml の起動専用のジョブの表は、この時から毎時起動する（そろえること）。
+EXPORT_HOUR = 6
 
 
 def _now() -> datetime:
@@ -53,6 +57,32 @@ def is_enabled(settings: dict) -> bool:
         and settings.get("password_set")
         and settings.get("host")
     )
+
+
+def day_start(now: datetime) -> datetime:
+    """今の回が属する日の始まり（いちばん近い過去の、日本時間の EXPORT_HOUR 時）。"""
+    local = now.astimezone(common.TOKYO)
+    start = local.replace(hour=EXPORT_HOUR, minute=0, second=0, microsecond=0)
+    return start if start <= local else start - timedelta(days=1)
+
+
+def not_due_reason(settings: dict, now: datetime) -> str | None:
+    """今回この人を処理しない理由（ログに出す）。処理するときは None。
+
+    その日（day_start から）にもう処理を終えた人は、次の日まで飛ばす。前回が途中で終わった・失敗した人と、
+    その後に書き出しを有効にした（前回は片付けだけ）・書き出し先を選び直した人は、次の回で処理する。
+    """
+    last = settings.get("drive_export") or {}
+    started = last.get("started_at")
+    if not isinstance(started, datetime) or started < day_start(now):
+        return None
+    if last.get("error") or last.get("incomplete"):
+        return None
+    if is_enabled(settings) and (
+        last.get("stopped") or settings["drive_export_target"].get("id") != settings.get("drive_export_folder_id")
+    ):
+        return None
+    return "今日の分は処理を終えているので、次の日まで飛ばします"
 
 
 def needs_cleanup(settings: dict) -> bool:
@@ -426,6 +456,10 @@ def run() -> int:
         if not is_enabled(listed) and not needs_cleanup(listed):
             if listed.get("removed"):
                 _forget(email)  # 書き出す前に設定を消した人（片付けるファイルが無い）
+            continue
+        reason = not_due_reason(listed, _now())
+        if reason:
+            print(f"{email}: {reason}")
             continue
         if time.monotonic() > deadline:
             print(f"{email}: 1 回の実行の時間を使い切ったので、次の回に回します")

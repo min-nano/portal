@@ -219,10 +219,12 @@ jobs:
           # 決めるので、コピーは週 1 回のまま。
           triggers="mail-archive-copy=0 3 * * 1"
           # Google ドライブへの書き出し（毎朝 6:00 JST。始業前に前日までのメールがそろうように）。
+          # 6:00 から毎時起動し、その日の分を終えた利用者は書き出しのジョブが飛ばす（起動に失敗して抜けた回を、
+          # 次の回で取り戻すため。開始の時は app/mail_archive/drive_export_job.py の EXPORT_HOUR とそろえる）。
           # MAIL_ARCHIVE_EXPORT_JOB は、前のステップが GITHUB_ENV に書いたもの。ジョブは後のステップで作る
-          # （初めてのデプロイでそれに失敗すると、起動専用のジョブが 6:00 に起動できずに失敗として残る）。
+          # （初めてのデプロイでそれに失敗すると、起動専用のジョブが書き出しを起動できずに毎時失敗として残る）。
           if [ "${MAIL_ARCHIVE_EXPORT_JOB:-}" = true ]; then
-            triggers="$triggers|mail-archive-drive-export=0 6 * * *"
+            triggers="$triggers|mail-archive-drive-export=0 6-23 * * *"
           fi
           gcloud run jobs deploy mail-archive-trigger \
             --image "$image" \
