@@ -1382,7 +1382,7 @@ def test_a_forced_run_does_whoever_is_done_for_today(world, monkeypatch, capsys)
     world.users = {EMAIL: DONE_SETTINGS}
     assert drive_export_job.run() == 0
     assert world.checked == ["f1"] and "その日の分を終えた人も処理します" in capsys.readouterr().out
-    assert world.updates[0][1]["drive_export"]["tries"] == 1
+    assert "tries" not in world.updates[0][1]["drive_export"]  # 失敗したときだけ数える
 
 
 def test_a_failure_records_how_many_times_in_a_row_it_failed(world):

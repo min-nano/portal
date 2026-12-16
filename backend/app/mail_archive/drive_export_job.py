@@ -525,7 +525,8 @@ def run() -> int:
         else:
             print(f"{email}: 書き出しをやめたので、古いファイルだけを消します")
             status, folders = cleanup_user(email, settings, _now())
-        status["tries"] = tries_today(settings, status["started_at"])
+        if status["error"]:  # その日に続けて何回目の失敗か（not_due_reason が見る）
+            status["tries"] = tries_today(settings, status["started_at"])
         update = {"drive_export": status, "drive_export_running_until": None, **folders}
         if not store.update_existing(email, update):
             print(f"{email}: 処理中に設定が消されたので、結果を書きませんでした")

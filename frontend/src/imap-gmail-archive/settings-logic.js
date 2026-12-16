@@ -167,7 +167,6 @@ function driveExportRetry(result) {
  * available は書き出しのジョブがこの環境に用意されているか。
  * 書き出しをやめた後は、ジョブが古いファイルだけを消していく（stopped）。
  */
-
 export function describeDriveExport(result, enabled, available = true) {
   // 書き出しを「する」に戻した直後は、やめていた間の片付けの結果が残っている。次の回まではまだ動いていない扱い。
   if (!result || !result.finished_at || (enabled && result.stopped)) {
