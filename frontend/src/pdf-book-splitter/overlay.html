@@ -1,0 +1,17 @@
+<!-- 頁の拡大表示。境目の帯の縮小画像では中身が読めないので、押した頁だけを大きく描いて見せる。
+     その頁から分けるかどうかも、ここで切り替えられる。 -->
+<dialog id="previewDialog" class="app-dialog bs-preview">
+  <h3 id="previewTitle"></h3>
+  <div id="previewSplit" class="bs-preview-split" hidden>
+    <span id="previewSplitText"></span>
+    <button type="button" id="previewSplitBtn" class="secondary"></button>
+  </div>
+  <div class="bs-preview-image">
+    <img id="previewImage" alt="">
+  </div>
+  <div class="dialog-actions">
+    <button type="button" id="previewPrevBtn" class="secondary">前の頁</button>
+    <button type="button" id="previewNextBtn" class="secondary">次の頁</button>
+    <button type="button" id="previewCloseBtn">閉じる</button>
+  </div>
+</dialog>
