@@ -229,20 +229,33 @@ describe('分ける PDF を読む', () => {
     expect(partItems()[0].querySelector('.bs-part-bar').title).toBe('上限の 0%');
   });
 
-  it('スキャンの頁の大きさは JPEG の大きさから見積もり、上限を超えるファイルに印を付ける', async () => {
+  it('スキャンの頁の大きさは JPEG の大きさから見積もり、読み込んだ直後は上限に収まるように前から分ける', async () => {
     const big = 30 * 1024 * 1024;
-    choose('本.pdf', pdf([page('a', { jpeg: big }), page('b', { jpeg: big }), page('c')]));
+    choose('本.pdf', pdf([page('a', { jpeg: big }), page('b', { jpeg: big }), page('c'), page('d', { jpeg: 50 * 1024 * 1024 }), page('e')]));
     await opened();
-    // 分ける位置は変えない（印を付けるだけ）。
-    expect(partNames()).toEqual(['本.pdf: 1 枚目〜3 枚目（3 頁・約 60.0 MB）']);
-    expect(partItems()[0].classList.contains('warn')).toBe(true);
-    expect(partItems()[0].querySelector('.hint').textContent).toBe('上限を超えています');
-    expect(partItems()[0].querySelector('.bs-part-bar').title).toBe('上限の 150%');
-    expect(partItems()[0].querySelector('.bs-part-bar > span').style.width).toBe('100%');
-    cutAt('2');
-    expect(partNames()).toEqual(['本_1.pdf: 1 枚目（1 頁・約 30.0 MB）', '本_2.pdf: 2 枚目〜3 枚目（2 頁・約 30.0 MB）']);
+    // 次の頁を足すと上限を超えるところで分ける。1 頁だけで上限を超える頁は、その頁だけにする。
+    expect($('cutsInput').value).toBe('2, 4, 5');
+    expect(partNames()).toEqual([
+      '本_1.pdf: 1 枚目（1 頁・約 30.0 MB）',
+      '本_2.pdf: 2 枚目〜3 枚目（2 頁・約 30.0 MB）',
+      '本_3.pdf: 4 枚目（1 頁・約 50.0 MB）',
+      '本_4.pdf: 5 枚目（1 頁・約 0.0 MB）',
+    ]);
+    expect($('planNote').textContent).toMatch(/^4 ファイルに分けます。/);
+    expect(logText()).toContain('上限に収まるように、4 ファイルに分けました');
     expect(partItems().some((item) => item.classList.contains('warn'))).toBe(false);
     expect(partItems()[0].querySelector('.bs-part-bar').title).toBe('上限の 75%');
+    // 外すと、上限を超えるファイルに印を付ける（分ける位置は変えない）。
+    $('clearBtn').click();
+    expect(partItems()[0].classList.contains('warn')).toBe(true);
+    expect(partItems()[0].querySelector('.hint').textContent).toBe('上限を超えています');
+    expect(partItems()[0].querySelector('.bs-part-bar > span').style.width).toBe('100%');
+    // 上限を変えても分け直さない。「上限で分け直す」で、手で決めた位置を捨てて分け直す。
+    change($('limitMegabytes'), '70');
+    expect(partNames()).toHaveLength(1);
+    $('limitSplitBtn').click();
+    expect($('cutsInput').value).toBe('4');
+    expect(logText()).toContain('上限に収まるように分け直しました（2 ファイル）');
   });
 
   it('PDF でないもの・読めない PDF は知らせる', async () => {

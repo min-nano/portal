@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_LIMITS,
+  limitCuts,
   MEGABYTE,
   middleCut,
   overLimit,
@@ -95,5 +96,21 @@ describe('parseCuts（「分ける位置」の欄）', () => {
 
   it('1 枚目・無い頁・整数でないものは、読めないものとして返す', () => {
     expect(parseCuts('1 2 11 3.5 x -4 4', 10)).toEqual({ starts: [1, 3], invalid: ['1', '11', '3.5', 'x', '-4'] });
+  });
+});
+
+describe('limitCuts（上限に収まるように前から分ける）', () => {
+  const MB = MEGABYTE;
+
+  it('次の頁を足すと上限を超えるところで分ける（1 頁で超える頁は、その頁だけ）', () => {
+    expect(limitCuts([10 * MB, 20 * MB, 10 * MB, 5 * MB, 50 * MB, 1 * MB], DEFAULT_LIMITS)).toEqual([3, 4, 5]);
+    expect(limitCuts([10 * MB, 20 * MB, 10 * MB], DEFAULT_LIMITS)).toEqual([]);
+    expect(limitCuts([], DEFAULT_LIMITS)).toEqual([]);
+  });
+
+  it('頁数の上限でも分け、上限が無ければ分けない', () => {
+    expect(limitCuts([1, 1, 1, 1, 1], { megabytes: null, pages: 2 })).toEqual([2, 4]);
+    expect(limitCuts([MB, MB, 40 * MB], { megabytes: 40, pages: 2 })).toEqual([2]);
+    expect(limitCuts([100 * MB, 100 * MB], { megabytes: null, pages: null })).toEqual([]);
   });
 });

@@ -131,3 +131,28 @@ export function parseCuts(text, count) {
   const starts = [...new Set(words.filter((word) => !invalid.includes(word)).map((word) => Number(word) - 1))];
   return { starts: starts.sort((a, b) => a - b), invalid };
 }
+
+/**
+ * 上限（大きさ・頁数）に収まるように、前から機械的に分ける位置（読み込み直後の分け方と
+ * 「上限で分け直す」）。前から頁を詰めていき、次の頁を足すと上限を超えるところで次のファイルに
+ * する（章などの区切りは見ない）。1 頁だけで上限を超える頁は、その頁だけのファイルにする。
+ * 上限が無ければ分けない。
+ *
+ * @param {number[]} bytes 頁ごとの大きさの見積もり
+ * @param {{megabytes:number|null, pages:number|null}} limits
+ * @returns {number[]} 新しいファイルを始める頁の位置（小さい順）
+ */
+export function limitCuts(bytes, limits) {
+  const starts = [];
+  let start = 0;
+  let size = 0;
+  bytes.forEach((page, index) => {
+    if (index > start && overLimit(index - start + 1, size + page, limits)) {
+      starts.push(index);
+      start = index;
+      size = 0;
+    }
+    size += page;
+  });
+  return starts;
+}

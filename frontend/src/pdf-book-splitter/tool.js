@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 export default {
   id: 'pdf-book-splitter',
   name: 'PDF 分割ツール',
-  description: '大きな PDF を、手で決めた位置でいくつかのファイルに分けます。',
+  description: '大きな PDF を、上限に収まるように分け、位置を手で直して保存します。',
   title: 'PDF 分割ツール',
   dir: fileURLToPath(new URL('.', import.meta.url)),
   page: 'page.html',

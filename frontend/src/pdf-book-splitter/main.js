@@ -1,8 +1,8 @@
 // PDF 分割ツールの画面。
 //
-// 大きな PDF（結合した本など）を 1 つ選び、分ける位置を手で決めて、いくつかのファイルに分ける。
-// 分ける位置は、頁の番号（何枚目か）を打つか、分けたファイルの一覧で、前後の頁を見ながら決める
-// （境目の帯・2 つに分ける・前後のファイルとまとめる・拡大表示の「ここから分ける」）。頁ごとの
+// 大きな PDF（結合した本など）を 1 つ選び、いくつかのファイルに分ける。読み込んだ直後は 1 ファイルの
+// 上限に収まるように前から機械的に分け（split.js の limitCuts）、それを手で直す。分ける位置は、
+// 頁の番号（何枚目か）を打つか、分けたファイルの一覧で、前後の頁を見ながら決める（境目の帯・2 つに分ける・前後のファイルとまとめる・拡大表示の「ここから分ける」）。頁ごとの
 // 大きさを見積もり、1 ファイルの上限を超えるファイルを知らせる。分けたファイルは、元の頁の中身を
 // そのまま写して書き出し（merge.js の writeMergedPdfs。元のファイルは 1 度だけ読む）、書き出した
 // ものを読み直して頁ごとに突き合わせてから、1 つずつか ZIP にまとめて保存する。すべてこの端末の
@@ -25,6 +25,7 @@ import { blobStash } from '../pdf-book-merger/stash.js';
 import { isMobile, saveMethod, savePdf } from '../pdf-book-merger/save-file.js';
 import {
   DEFAULT_LIMITS,
+  limitCuts,
   MEGABYTE,
   middleCut,
   overLimit,
@@ -233,6 +234,9 @@ async function openSource(picked) {
     };
     doc = null;
     log(`「${picked.name}」を開きました（${count} 頁、頁ラベル ${labels ? 'あり' : 'なし'}、${seconds(started)}）`);
+    // 最初は、上限に収まるように前から機械的に分ける（手で直す元にする）。
+    starts = limitCuts(sizes, limits);
+    if (starts.length) log(`上限に収まるように、${starts.length + 1} ファイルに分けました`);
     hideProgress();
     $('outputName').value = ensurePdfExtension(picked.name, '分けた PDF.pdf');
     $('cutsInput').placeholder = count > 2 ? `例: ${Math.ceil(count / 2) + 1}` : '';
@@ -316,6 +320,16 @@ function applyCutsInput() {
   }
   showMessage('');
   log(next.length ? `分ける位置を ${next.map((index) => index + 1).join(', ')} 枚目にしました` : '分ける位置をすべて外しました');
+  setStarts(next);
+}
+
+/** 上限に収まるように、前から機械的に分け直す（手で決めた位置は捨てる）。 */
+function splitByLimit() {
+  const next = limitCuts(
+    source.pages.map((page) => page.bytes),
+    limits
+  );
+  log(`上限に収まるように分け直しました（${next.length + 1} ファイル）`);
   setStarts(next);
 }
 
@@ -1051,6 +1065,7 @@ function wireUp() {
   $('limitPages').addEventListener('change', (event) => setLimit('pages', event.target));
   $('cutsInput').addEventListener('change', applyCutsInput);
   $('clearBtn').addEventListener('click', clearSplits);
+  $('limitSplitBtn').addEventListener('click', splitByLimit);
   // 名前は分ける位置を変えないので、分けたファイルの名前だけを描き直す。
   $('outputName').addEventListener('input', () => {
     if (output && output.key !== planKey()) discardOutput();
