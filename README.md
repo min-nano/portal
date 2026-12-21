@@ -84,7 +84,7 @@ Firebase Hosting  ──  /api/** リライト  ──▶  Cloud Run (portal-api
    | `ALLOWED_EMAIL_DOMAINS` | 社内ユーザーとして通すメールのドメイン（カンマ区切り） |
    | `CLERK_PUBLISHABLE_KEY` / `CLERK_PUBLISHABLE_KEY_TEST` | Clerk の本番（`pk_live_`）/ 開発（`pk_test_`）の Publishable Key |
 
-   ここまで済んだら `main` へ push します。本番がデプロイされ、`https://<SITE_ID>.web.app/api/healthz` が `{"status":"ok"}` を返せば動いています。
+   ここまで済んだら `main` へ push します。本番がデプロイされ、`https://<SITE_ID>.web.app/api/healthz` が `{"status":"ok"}` を返せば動いています。デプロイの最後には、サインインしていない状態で API が断られること（認証が効いていること）も自動で確かめます（[詳細](docs/setup.md#デプロイ後の認証の確認)）。
 
 PR ごとのプレビュー環境（[9.](docs/setup.md#9-pr-プレビューgithubworkflowspreviewyml)）は、上の変数がそろえば動きます。Claude による PR レビューを使うなら、別の設定（Claude Console の WIF とリポジトリ変数。任意で、クレジットが足りないときの OAuth トークン）が要ります（[docs/pr-review.md](docs/pr-review.md)）。
 

@@ -249,6 +249,7 @@ firebase.json                 # Hosting 設定（/api/** → Cloud Run リライ
   claude-review-status.sh     # Claude のレビューが付いたか・判定済みか・PR の状態を確認（PR エージェント）
   claude-review-plugin.sh     # 固定した commit から code-review プラグインを取り出す（PR エージェント）
   clerk-issuer.sh             # Publishable Key から CLERK_ISSUER を導出
+  auth-smoke-test.py          # 本番デプロイの後に、認証が効いていることを外から確認（テストは backend/tests/）
   coverage.py                 # カバレッジ XML のパス正規化（Codecov へ送る前処理）
   check_howtec_worksheet.py   # 配布ページを見て表計算ツールの改訂を拾う
 .github/claude-plugins-official  # code-review プラグインの固定（submodule。チェックアウト不要）

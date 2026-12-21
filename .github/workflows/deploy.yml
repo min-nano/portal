@@ -20,6 +20,9 @@ jobs:
   deploy-backend:
     name: Cloud Run (portal-api)
     runs-on: ubuntu-latest
+    outputs:
+      # 認証の確認（auth-smoke-test ジョブ）が、Hosting を通らない入口として叩く。
+      run_url: ${{ steps.run_url.outputs.url }}
     permissions:
       contents: read
       id-token: write
@@ -158,6 +161,14 @@ jobs:
             --service-account '${{ vars.RUNTIME_SA_EMAIL }}' \
             --set-env-vars "$RUN_ENV_VARS" \
             --quiet
+      - name: Read the Cloud Run URL
+        id: run_url
+        # デプロイの直後に読む。後ろのステップ（メールのジョブなど）が失敗しても、
+        # portal-api 自体は新しくなっているので、認証の確認はこの値があれば行う。
+        run: |
+          url="$(gcloud run services describe portal-api --region asia-northeast1 \
+            --project '${{ vars.PROJECT_ID }}' --format='value(status.url)')"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
       - name: Deploy the mail archive jobs
         id: mail_jobs
         # IMAP メール取り込みツールの Cloud Run ジョブ（コピー・削除・ドライラン・起動専用）を、いま
@@ -393,3 +404,36 @@ jobs:
             --only hosting,firestore:rules \
             --project '${{ vars.PROJECT_ID }}' \
             --non-interactive
+
+  auth-smoke-test:
+    name: Check that authentication is enforced
+    # portal-api は --no-invoker-iam-check で公開していて、守りはアプリ層の Clerk JWT 検証
+    # だけ。設定の取り違えで検証が外れてもデプロイは成功してしまうので、デプロイの後に
+    # サインインしていない状態で外から叩き、認証が効いていなければジョブを落とす
+    # （確かめる中身は .github/scripts/auth-smoke-test.py）。
+    #
+    # portal-api が新しくなっていれば、ほかのステップやフロントエンドのデプロイが
+    # 失敗していても行う（Hosting のリライト先はサービスなので、/api/** は新しい
+    # リビジョンに届く）。GCP の認証は要らない。
+    needs: [deploy-backend, deploy-frontend]
+    if: ${{ !cancelled() && needs.deploy-backend.outputs.run_url != '' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check unauthenticated responses
+        # 本番の入口（.web.app と、あればカスタムドメイン）と Cloud Run の URL を
+        # すべて確かめる。デプロイ直後のリライトの反映待ちを見込んで、合格しないものは
+        # 約 3 分まで取り直す（preview.yml の疎通確認と同じ）。
+        env:
+          SITE_ID: '${{ vars.SITE_ID }}'
+          CANONICAL_HOST: '${{ vars.CANONICAL_HOST }}'
+          RUN_URL: '${{ needs.deploy-backend.outputs.run_url }}'
+        run: |
+          set -- --site "https://$SITE_ID.web.app" --backend "$RUN_URL"
+          if [ -n "$CANONICAL_HOST" ]; then
+            set -- "$@" --site "https://$CANONICAL_HOST"
+          fi
+          python3 .github/scripts/auth-smoke-test.py "$@"
