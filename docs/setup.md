@@ -163,7 +163,7 @@ gcloud run deploy portal-api \
 ```
 
 * Firebase Hosting のリライトは Cloud Run を匿名で呼ぶため、呼び出しを許可する設定が要ります。ここでは **`--no-invoker-iam-check`（呼び出し側の IAM チェックの無効化）** を使い、`--allow-unauthenticated`（`allUsers` に `roles/run.invoker` を束縛する方式）は使いません。組織ポリシー `constraints/iam.allowedPolicyMemberDomains`（ドメイン制限共有）がある環境では、IAM ポリシーに `allUsers` を書けず `FAILED_PRECONDITION` で拒否されるためです。この構成では `gcloud run services get-iam-policy` は空（`etag` のみ）になります — バインディングが無いのが正常です。
-* サービスは Cloud Run の URL からも到達できますが、認可はアプリ層の Clerk JWT 検証で行うため、JWT が無ければ 401 です。
+* サービスは Cloud Run の URL からも到達できますが、認可はアプリ層の Clerk JWT 検証で行うため、JWT が無ければ 401 ですこれは本番デプロイのたびに外から確かめます（「8. GitHub Actions（CI/CD）」の「デプロイ後の認証の確認」）。
 * この時点ではまだ環境変数が空なので、Clerk の検証設定が無い状態で起動します。**`main` への最初の push で CI が環境変数を設定** し、そこから本番として機能します（認証不要の `/api/healthz` はこの時点でも応答します）。
 * 動作確認:
   ```bash
@@ -299,6 +299,23 @@ Hosting は `https://<サイトID>.firebaseapp.com` でも同じアプリを配�
 `CLERK_ISSUER` と `CLERK_AUTHORIZED_PARTIES` に対応する変数が無いのは、他の変数から導出しているためです（「ランタイム環境変数の出どころ」参照）。
 
 > **未設定・不正な変数があるとデプロイは失敗します**（設定の壊れに気付けるよう、意図的にスキップしない）。本番・プレビューとも、ワークフローの先頭で必要な変数が揃っているかを確認し、足りなければ変数名を挙げて落とします（`.github/scripts/require-vars.sh`）。**未設定の変数は空文字として展開され、`gcloud` はそれを「未指定」として受け入れてしまう** ためです（`--service-account ''` なら Compute 既定 SA が使われ、`CLERK_ISSUER=` なら認証設定が空のまま起動してしまう）。
+
+### デプロイ後の認証の確認
+
+`portal-api` は `--no-invoker-iam-check` で公開していて、守りはアプリ層の Clerk JWT 検証だけです。設定の取り違えで検証が外れてもデプロイ自体は成功するので、本番デプロイの最後（`deploy.yml` の `auth-smoke-test` ジョブ）で、**サインインしていない状態で外から叩き**、認証が効いていなければジョブを落とします。確かめるのは次のとおりです（`.github/scripts/auth-smoke-test.py`）。
+
+| 入口 | パス | 期待 |
+| --- | --- | --- |
+| `https://<SITE_ID>.web.app`（と、あれば `https://<CANONICAL_HOST>`） | `/api/healthz` | 200（リライトが届いている） |
+| 同上 | `/api/me`（JWT なし） | 401 |
+| 同上 | `/api/me`（でたらめな `Authorization: Bearer`） | 401 |
+| Cloud Run の URL（Hosting を通らない） | `/api/me`（JWT なし / でたらめな Bearer） | 401 |
+
+* リダイレクトは追わず、ステータスを厳密に比べます。
+* でたらめな Bearer を別に確かめるのは、JWT なしはヘッダーを見た時点で 401 になり、認証の設定を読まないためです。でたらめなトークンは設定を読んでから断るので、`CLERK_ISSUER` が空なら 500 になってここで分かります。`ALLOWED_EMAIL_DOMAINS` の誤りは本物のトークンでしか通らない道なので、ここでは分かりません（デプロイの先頭の `require-vars.sh` が空かどうかだけを止めます）。
+* デプロイ直後はリライトの反映待ちで 404 などが返ることがあるので、合格しないものは 10 秒おきに約 3 分まで取り直します（PR プレビューの疎通確認と同じ）。JWT なしで 200（認証が丸ごと外れている）は待っても直らないので、その場で落とします。
+* ログには 1 行ずつ `PASS` / `FAIL` と理由（200 なら認証が外れている、5xx なら認証の設定が抜けている、など）が出ます。
+* `portal-api` のデプロイが済んでいれば、後ろのステップ（メールのジョブなど）やフロントエンドのデプロイが失敗していても行います。GCP の認証は使いません。
 
 JSON キーは使わず WIF（キーレス）で認証します。WIF とデプロイ用 SA は以下のように作成できます（Cloud Shell 等）:
 
