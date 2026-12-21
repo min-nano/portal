@@ -1,5 +1,5 @@
-fastapi>=0.165.0,<1
-uvicorn[standard]>=0.54.0,<1
+fastapi>=0.168.3,<1
+uvicorn[standard]>=0.58.0,<1
 openpyxl==3.1.5
 # 構造計算安全証明書（PDF）の組版。リポジトリにある Typst の雛形
 # （app/templates/structural-cert）を、同梱の Noto Serif JP で PDF にする。
@@ -9,19 +9,19 @@ typst>=0.15.2,<0.16
 # 構造計算安全証明書（PDF）の読み戻し。pdfminer.six は文字と図形（○・レ点）の
 # 座標取得（既存 PDF の解析）に、pypdf は文書情報の読み書きに使う。
 # python-multipart は PDF アップロードの受け取りに必要。
-pypdf>=7.1.1,<8
+pypdf>=7.4.1,<8
 pdfminer.six>=20260107
-python-multipart>=0.0.34,<1
+python-multipart>=0.0.36,<1
 # 釘配列諸定数の計算は Rust で書いた唯一の実装（core/）を wasm として動かす。
 # 画面（ブラウザ）が動かすのとまったく同じ .wasm をサーバも読み込むため、
 # 計算の実装が 2 つに分かれない（docs/design/core.md 参照）。
 # wasmtime の wheel はネイティブライブラリ同梱で、ビルドに Rust は要らない。
-wasmtime>=50.0.1,<51
+wasmtime>=51.0.0,<52
 # 釘配列諸定数の計算書 PDF は雛形を使わずバックエンドが直接組み立てる。
 # fontTools は、同梱した日本語フォント（app/fonts、SIL OFL 1.1）から
 # 「その PDF で実際に使った文字だけ」を切り出して埋め込むために使う。
-fonttools>=4.68.0,<5
+fonttools>=4.69.1,<5
 PyJWT[crypto]>=2.15.1,<3
-google-auth>=2.62.2,<3
-google-cloud-firestore>=2.34.1,<3
+google-auth>=2.63.7,<3
+google-cloud-firestore>=2.34.3,<3
 requests>=2.34.2,<3
