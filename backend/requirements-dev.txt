@@ -1,7 +1,8 @@
 # Development/test dependencies. Not used by the deployed service.
 # Install with:  pip install -r requirements-dev.txt
 -r requirements.txt
-pytest>=9.2.0,<10
-httpx>=0.29.0,<1
+# 版を == で固定する理由は requirements.txt の冒頭を参照。
+pytest==9.2.0
+httpx==0.29.0
 # カバレッジ計測（CI の Backend ジョブと、手元の `pytest --cov=app`）。
-pytest-cov>=7.1.0,<8
+pytest-cov==7.1.0

@@ -89,6 +89,11 @@ updates:
           - patch
 
   # バックエンド (FastAPI / requirements.txt)
+  #
+  # groups の update-types（minor / patch）で振り分けるには今の版が要る。
+  # requirements.txt が範囲指定（>=x,<y）だと Dependabot は今の版を読み取れず、
+  # どのグループにも入れずに 1 本ずつ PR を出していたので、requirements*.txt は
+  # == で固定している（理由は backend/requirements.txt の冒頭）。
   - package-ecosystem: pip
     directory: "/backend"
     schedule:
