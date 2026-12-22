@@ -7,7 +7,7 @@
       interval_weeks, delete_mode, password_set, copy: {...}, delete: {...},
       drive_export_enabled, drive_export_target: {id, name, driveId}|None, drive_export_folder_id,
       drive_export_folder_drive, drive_export_old_folders: [{id, drive}],
-      drive_export: {...}, removed, removed_at }
+      drive_export: {...}, drive_export_running_until, saved_at, removed, removed_at }
     設定を消したとき、書き出したファイルが Drive に残っていそうなら（書き出しを使っていた人も）、
     フォルダのフィールドと removed: true（と消した時刻）だけを残す（書き出しのジョブが古いファイルを消し終えたら、
     delete_if_removed で消す）。
