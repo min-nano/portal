@@ -13,6 +13,7 @@
 | [面材張り大壁 計算ツール](docs/tools/timber-panel-shear-calculator.md) | グレー本 3.3・3.2 の計算をして、計算書の PDF を作る |
 | [小規模木造建築物 必要壁量 計算ツール](docs/tools/wall-quantity-calculator.md) | 日本住宅・木材技術センターの表計算ツールに記入した Excel を作る |
 | [PDF 結合ツール](docs/tools/pdf-book-merger.md) | PDF をいくつも 1 つに結合して確かめる |
+| [PDF 分割ツール](docs/tools/pdf-book-splitter.md) | 大きな PDF を、上限（40 MB）に収まるように分け、位置を手で直して保存する |
 | [リモート会議 案内メール作成ツール](docs/tools/remote-inspection-mail.md) | Teams 会議を作り、Drive の雛形から案内メールの作成画面を開く |
 | [メールの取り込み](docs/tools/imap-gmail-archive.md) | iCloud などの IMAP の送信済みとアーカイブを、本人の Gmail へ移す（直近のメールを Google ドライブへ書き出すこともできる） |
 

@@ -9,7 +9,7 @@
    - 確認したメールアドレスのユーザーとして、サービスアカウントが代理トークンを取得し、Workspace の Drive API を呼ぶ。トークンは既定で **読み取り専用スコープ** (`drive.readonly`) で、書き込むときだけ書き込みのスコープで取る（下記）。
    - つまり雛形の取得は常に **本人の Drive 権限の範囲内** で行われる。雛形にアクセス権の無いユーザーは、サインインできても雛形を読めない。
    - Drive への保存は、その操作のときだけ、同じ代理で書き込み用のトークン（`drive`）を取って行う。書けるのは本人が書ける場所だけ（スコープの使い分けは [セットアップの「3. Domain-wide delegation」](../setup.md#3-domain-wide-delegation代理アクセス)）。
-   - アクセストークンはブラウザへ渡さない。例外は PDF 結合ツールだけで、数百 MB の PDF を Drive から直接読むために、読み取り専用（`drive.readonly`）のトークンを渡す（[tools/pdf-book-merger.md](../tools/pdf-book-merger.md)）。
+   - アクセストークンはブラウザへ渡さない。例外は PDF 結合ツールと PDF 分割ツールだけで、数百 MB の PDF を Drive から直接読むために、読み取り専用（`drive.readonly`）のトークンを渡す（[tools/pdf-book-merger.md](../tools/pdf-book-merger.md)）。
 
 Microsoft 365 の予定表（Teams 会議）も、同じ考え方で**確認したメールアドレスの社員のメールボックス**に、バックエンドがアプリの権限で書き込みます（Microsoft にサインインはさせない）。シークレットは持たず、ランタイム SA の Google の ID トークンを Entra ID に信頼させて Microsoft のトークンを得ます。アプリが届くメールボックスは、Exchange Online の RBAC for Applications で担当者のグループに絞ります。会議の自動レコーディングに使うオンライン会議の権限も、Teams のアプリケーション アクセス ポリシーで同じグループに絞ります（[tools/remote-inspection-mail.md](../tools/remote-inspection-mail.md#teams-会議)）。
 
@@ -28,7 +28,7 @@ Microsoft 365 の予定表（Teams 会議）も、同じ考え方で**確認し�
 | | 社内ユーザー | 外部ユーザー |
 | --- | --- | --- |
 | 必要壁量 計算ツール | ✅ | ✅（Drive を使わない） |
-| PDF 結合ツール | ✅ | ✅ 手元のファイルだけ（「Drive から選ぶ」は出さない） |
+| PDF 結合ツール・PDF 分割ツール | ✅ | ✅ 手元のファイルだけ（「Drive から選ぶ」は出さない） |
 | 現況検査レポート・構造計算安全証明書・面材張り大壁 | ✅ | ❌（雛形の読み込みか保存に Drive を使う） |
 | Drive のファイル選択（`/api/drive/items`） | ✅ | ❌ |
 | ポータルの名前とロゴの変更（`PUT /api/site`）・雛形の設定・証明書の証明者の設定 | ✅ | ❌（全員に効く設定なので社内だけ） |
