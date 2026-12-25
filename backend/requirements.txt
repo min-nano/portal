@@ -2,7 +2,7 @@
 # 範囲指定（>=x,<y）だと今の版を読み取れず、minor / patch をグループに入れられない
 # ため、更新ごとに別の PR を出してしまう。固定しておけば今の版が分かるので、
 # minor / patch は 1 本の PR にまとまり、major だけが別の PR になる。
-fastapi==0.168.3
+fastapi==0.168.4
 uvicorn[standard]==0.58.0
 openpyxl==3.1.5
 # 構造計算安全証明書（PDF）の組版。リポジトリにある Typst の雛形
