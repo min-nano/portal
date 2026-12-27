@@ -214,11 +214,12 @@ jobs:
           cache: npm
           cache-dependency-path: firestore/package-lock.json
       - name: Setup Java
-        # Firestore エミュレータの実行に JRE が必要。
+        # Firestore エミュレータの実行に JRE が必要。firebase-tools 16 からは
+        # Java 25 以上でないと起動しない（15 も 25 で動く）。
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       - name: Install dependencies
         run: |
           cd firestore
