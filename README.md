@@ -118,7 +118,7 @@ npm install && npm run dev
 (cd core      && cargo test)
 (cd backend   && .venv/bin/python -m pytest)  # ビルドした .wasm が要る
 (cd frontend  && npm test)                    # 同上
-(cd firestore && npm ci && npm test)          # Java ランタイムが要る
+(cd firestore && npm ci && npm test)          # Java 25 以上のランタイムが要る
 ```
 
 カバレッジの測り方とリポジトリの中身の一覧は [docs/development.md](docs/development.md)、バックエンドの環境変数の一覧は [docs/setup.md](docs/setup.md#ランタイム環境変数の出どころ) にあります。
