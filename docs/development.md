@@ -67,7 +67,7 @@ CI（`.github/workflows/tests.yml`）が push / PR ごとに実行します。
 (cd frontend && npm test)
 
 # Firestore ルール: クライアント SDK からのアクセスが全面拒否されること
-# （エミュレータを自動起動する。要 Java ランタイム）
+# （エミュレータを自動起動する。要 Java 25 以上のランタイム。firebase-tools 16 からの条件）
 (cd firestore && npm ci && npm test)
 ```
 
