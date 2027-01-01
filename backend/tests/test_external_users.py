@@ -25,7 +25,7 @@ FRONTEND_SRC = Path(__file__).resolve().parents[2] / "frontend" / "src"
 # 外部ユーザーにも使わせるツール（Drive を使わずに、手元のファイルを読み、
 # 編集したものをダウンロードできるもの）。増やすときは、そのツールの中で
 # Drive を使う入口が代理アクセスを通っていることを確かめてから。
-OPEN_TO_EXTERNAL_USERS = {"wall-quantity-calculator", "pdf-book-merger"}
+OPEN_TO_EXTERNAL_USERS = {"wall-quantity-calculator", "pdf-book-merger", "pdf-book-splitter"}
 
 DRIVE_ONLY_FOR_STAFF = "Google ドライブを使う機能は社内アカウント専用です。"
 STAFF_ONLY = "この機能は社内アカウント専用です。"
@@ -83,11 +83,12 @@ def test_an_open_tool_works_for_external_users(external_client):
     assert resp.status_code == 200
 
 
-def test_reading_drive_from_an_open_tool_is_refused(external_client, drive):
-    """PDF 結合ツールは開いているが、Drive の PDF を読む入口は断る。"""
+@pytest.mark.parametrize("tool_id", ["pdf-book-merger", "pdf-book-splitter"])
+def test_reading_drive_from_an_open_tool_is_refused(external_client, drive, tool_id):
+    """PDF 結合・分割ツールは開いているが、Drive の PDF を読む入口は断る。"""
     drive.metadata["scan-1"] = {"id": "scan-1", "mimeType": "application/pdf"}
 
-    resp = external_client.get("/api/tools/pdf-book-merger/files/scan-1")
+    resp = external_client.get(f"/api/tools/{tool_id}/files/scan-1")
 
     assert resp.status_code == 403
     assert resp.json() == {"error": DRIVE_ONLY_FOR_STAFF, "code": "drive_staff_only"}

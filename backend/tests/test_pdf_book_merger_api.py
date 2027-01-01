@@ -259,3 +259,14 @@ def test_read_token_failure_is_reported(credentials):
     with pytest.raises(DriveError, match="代理アクセスを用意できませんでした") as caught:
         google_drive.delegated_read_token(TEST_EMAIL)
     assert caught.value.status == 502
+
+
+def test_the_splitter_hands_the_same_read_only_token(client, drive, scan):
+    """PDF 分割ツールも、Drive の PDF を同じ形で読む準備をする（pdf_book_merger.file_info）。"""
+    resp = client.get("/api/tools/pdf-book-splitter/files/scan-1")
+
+    assert resp.status_code == 200
+    assert resp.json()["accessToken"] == "ya29.read-only"
+    assert resp.json()["name"] == "奇数1.pdf"
+    assert resp.headers["cache-control"] == "no-store"
+    assert scan["tokens"] == [TEST_EMAIL]
