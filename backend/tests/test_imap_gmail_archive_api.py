@@ -187,6 +187,7 @@ def test_save_with_a_password_checks_it_and_stores_it_in_secret_manager(client, 
         {"name": "Archive", "label": "Archive", "kind": "archive"},
     ]
     assert saved["available_folders"] == AVAILABLE
+    assert isinstance(saved["saved_at"], datetime)  # 書き出しのジョブが、保存し直した人を次の回で処理する
     assert (saved["trash_folder"], saved["age_days"], saved["interval_weeks"], saved["delete_mode"]) == (
         "Deleted Messages",
         30,

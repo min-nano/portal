@@ -154,6 +154,14 @@ export function dryRunState(view) {
   return { disabled: false, hint: '' };
 }
 
+/** 書き出しに失敗したとき、いつやり直すか。その日に続けて 3 回失敗したら、ジョブは次の日まで飛ばす
+ *  （設定を保存し直せば、次の回でまた試す。app/mail_archive/drive_export_job.py の MAX_TRIES_PER_DAY・EXPORT_HOUR）。 */
+function driveExportRetry(result) {
+  return result.tries >= 3
+    ? '次の日の 6:00 の回でやり直します（設定を保存し直せば、次の回でやり直します）。'
+    : '次の回にやり直します。';
+}
+
 /**
  * Google ドライブへの書き出しの、前回の結果の 1 行。enabled は今の設定（書き出すかどうか）、
  * available は書き出しのジョブがこの環境に用意されているか。
@@ -170,10 +178,10 @@ export function describeDriveExport(result, enabled, available = true) {
   const head = `Google ドライブへの書き出し（${formatDateTime(result.finished_at)}）`;
   if (result.stopped) {
     const more = (result.failures || []).length ? '片付けられなかったものは下の一覧を見てください。' : '';
-    if (result.error) return `${head}: 古いファイルを消せませんでした（${result.error}）。次の回にやり直します。${more}`;
+    if (result.error) return `${head}: 古いファイルを消せませんでした（${result.error}）。${driveExportRetry(result)}${more}`;
     return `${head}: 書き出しをやめたので、古いファイル ${result.deleted} 個を消しました。${more}`;
   }
-  if (result.error) return `${head}: 失敗しました（${result.error}）。次の回にやり直します。`;
+  if (result.error) return `${head}: 失敗しました（${result.error}）。${driveExportRetry(result)}`;
   const parts = [`${result.since} からのメールを ${result.written} 通書き出し`, `書き出し済み ${result.already} 通`];
   if (result.failed) parts.push(`失敗 ${result.failed} 件`);
   if (result.deleted) parts.push(`古いファイル ${result.deleted} 個を削除`);
