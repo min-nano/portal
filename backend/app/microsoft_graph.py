@@ -27,6 +27,7 @@ import json
 import re
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
 import google.auth.exceptions
@@ -180,12 +181,18 @@ def _graph(
     body: dict | None = None,
     *,
     created: bool = False,
+    reading: bool = False,
     headers: dict | None = None,
 ) -> dict:
-    """Graph を呼ぶ。created は、予定をもう作った後の呼び出しか（失敗の伝え方が変わる）。"""
+    """Graph を呼ぶ。created は、予定をもう作った後の呼び出しか、reading は、読むだけの
+    呼び出しか（失敗の伝え方が変わる）。"""
     try:
         resp = _send(token, method, path, body, headers)
     except requests.RequestException as exc:
+        if reading:
+            raise GraphError(
+                f"{doing}の途中で、Microsoft との通信が切れました。しばらくしてからやり直してください。"
+            ) from exc
         raise GraphError(
             f"{doing}の途中で、Microsoft との通信が切れました。予定ができているかもしれないので、"
             "Outlook の予定表で確かめてから押し直してください。"
@@ -201,7 +208,7 @@ def _graph(
         )
     if resp.status_code == 403 or code == "ErrorAccessDenied":
         raise GraphError(
-            f"{doing}に失敗しました。ポータルのアプリが、あなたの予定表に書き込めません"
+            f"{doing}に失敗しました。ポータルのアプリが、あなたの予定表に{'届きません' if reading else '書き込めません'}"
             "（Exchange Online の管理スコープに、あなたが入っているか確かめてください）。",
             403,
         )
@@ -374,6 +381,9 @@ def setup_online_meeting(token: str, join_url: str, *, retries: int = 4, delay: 
 
 
 TIME_ZONE = "Tokyo Standard Time"
+# 予定に残す、画面の入力内容（ツールが作った予定の印も兼ねる）。予定の拡張プロパティ
+# （名前付きの MAPI プロパティ）で、Outlook の画面には出ない。GUID はこのツールのもの。
+SAVED_PROPERTY = "String {6f0b8a52-3c1e-4d7a-9b25-8e4f1c2d7a60} Name PortalRemoteMeeting"
 
 
 def create_teams_meeting(
@@ -385,10 +395,14 @@ def create_teams_meeting(
     start: str,
     end: str,
     transaction_id: str = "",
+    saved: str = "",
     retries: int = 4,
     delay: float = 1.5,
 ) -> dict:
     """mailbox の予定表に Teams 会議付きの予定を作り、会議の情報を返す。
+
+    saved は、画面の入力内容（画面が作る JSON の文字）。予定の拡張プロパティに残し、
+    後で list_saved_meetings から画面へ戻す（前日に開き直してメールを作るため）。
 
     出席者は入れない（入れると Outlook が招待を自動で送る。案内は利用者が
     メールの作成画面から自分で送る）。予定を作った直後は会議のリンクが
@@ -414,6 +428,11 @@ def create_teams_meeting(
             # 同じ transactionId なら、Graph は 2 つ目の予定を作らない。画面は、失敗の後に
             # 同じ中身で押し直したとき同じ ID を送る（成功の後の押し直しは画面が確かめる）。
             **({"transactionId": transaction_id} if transaction_id else {}),
+            **(
+                {"singleValueExtendedProperties": [{"id": SAVED_PROPERTY, "value": saved}]}
+                if saved
+                else {}
+            ),
         },
     )
     event = created
@@ -438,3 +457,73 @@ def create_teams_meeting(
         "recordAutomatically": online["recordAutomatically"],
         "recordingError": online["recordingError"],
     }
+
+
+# 登録した会議を探す範囲（今日の 0 時から）と、読む予定の数の上限。
+SAVED_DAYS = 120
+_PAGE_SIZE = 100
+_MAX_PAGES = 10
+_JST = timezone(timedelta(hours=9))
+
+
+def _local(value: dict | None) -> str:
+    """予定の日時（Prefer で日本時間にしたもの）を、秒までの形にする。"""
+    return str((value or {}).get("dateTime") or "")[:19]
+
+
+def list_saved_meetings(token: str, mailbox: str, *, now: datetime | None = None) -> tuple[list[dict], bool]:
+    """mailbox の予定表から、このツールで作って入力内容を残した、これからの会議を返す。
+
+    2 つ目は、予定が多すぎて範囲の全部を読めなかったか（先の会議が抜けていることがある）。
+
+    予定表の範囲（calendarView）を読み、入力内容の拡張プロパティがある予定だけを選ぶ
+    （拡張プロパティでの絞り込みは長い文字に使えないため、展開して確かめる）。
+    日時は日本時間、本文は文字で受け取る（会議のリンク・会議 ID・パスコードを本文から読む）。
+    """
+    today = (now or datetime.now(_JST)).astimezone(_JST).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # 範囲は UTC で渡す（時間帯の無い日時は UTC とみなされる。Prefer の時間帯は応答だけに効く）。
+    def utc(moment: datetime) -> str:
+        return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    query = "&".join(
+        [
+            f"startDateTime={utc(today)}",
+            f"endDateTime={utc(today + timedelta(days=SAVED_DAYS))}",
+            "$select=subject,start,end,body,onlineMeeting",
+            "$expand=singleValueExtendedProperties($filter=id eq '{}')".format(SAVED_PROPERTY),
+            "$orderby=start/dateTime",
+            f"$top={_PAGE_SIZE}",
+        ]
+    )
+    path = f"/users/{quote(mailbox, safe='@')}/calendarView?{quote(query, safe='=&$/,():')}"
+    headers = {"Prefer": f'outlook.timezone="{TIME_ZONE}", outlook.body-content-type="text"'}
+    meetings = []
+    for _ in range(_MAX_PAGES):
+        page = _graph(token, "GET", path, "登録した会議の読み出し", reading=True, headers=headers)
+        for event in page.get("value") or []:
+            saved = next(
+                (
+                    prop.get("value")
+                    for prop in event.get("singleValueExtendedProperties") or []
+                    if str(prop.get("id") or "").lower() == SAVED_PROPERTY.lower()
+                ),
+                None,
+            )
+            if not saved:
+                continue
+            meetings.append(
+                {
+                    "eventId": event.get("id", ""),
+                    "subject": event.get("subject", ""),
+                    "start": _local(event.get("start")),
+                    "end": _local(event.get("end")),
+                    "saved": saved,
+                    **_meeting(event),
+                }
+            )
+        next_link = str(page.get("@odata.nextLink") or "")
+        if not next_link.startswith(GRAPH):
+            return meetings, False
+        path = next_link[len(GRAPH):]
+    return meetings, True

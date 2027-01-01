@@ -182,6 +182,7 @@ describe('準備', () => {
   it('Microsoft の設定があれば、会議を作れる', () => {
     expect($('msName').textContent).toBe('設定済み');
     expect($('teamsBtn').disabled).toBe(false);
+    expect($('savedBtn').disabled).toBe(false);
     // 設定のダイアログは開いていないので、フェデレーションの値はまだ取らない。
     expect(mocks.api).not.toHaveBeenCalledWith('/api/tools/remote-inspection-mail/microsoft/federation');
   });
@@ -234,6 +235,7 @@ describe('準備', () => {
     answers['/microsoft'] = { clientId: '', tenant: '' };
     await open();
     expect($('teamsBtn').disabled).toBe(true);
+    expect($('savedBtn').disabled).toBe(true);
     expect($('msName').textContent).toBe('未設定');
     expect($('msName').className).toBe('unset');
     expect($('teamsStatus').textContent).toContain('タイトル右の「Microsoft」の「設定」');
@@ -469,6 +471,177 @@ describe('保存したページを読む', () => {
   });
 });
 
+describe('登録した会議から開く', () => {
+  const MEETING = {
+    eventId: 'ev1',
+    subject: 'リモート躯体検査 見本邸',
+    start: '2026-12-16T13:00:00',
+    end: '2026-12-16T13:45:00',
+    joinUrl: 'https://teams.microsoft.com/meet/555?p=y',
+    meetingId: '555',
+    passcode: 'pq',
+  };
+
+  // 保存したページを読んで会議を作り、そのとき予定に残した入力内容。
+  async function savedFromPage() {
+    await choosePage(FIXTURE);
+    edit($('to'), 'x@example.com');
+    $('teamsBtn').click();
+    await flush();
+    await flush();
+    return mocks.createMeeting.mock.calls[0][0].saved;
+  }
+
+  async function chooseSaved(meetings, index = 0) {
+    answers['/meetings'] = { meetings };
+    $('savedBtn').click();
+    await flush();
+    const select = $('savedSelect');
+    select.value = String(index);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  it('今日から先の会議を出し、選んだものの物件の情報と会議の情報を戻す', async () => {
+    const saved = await savedFromPage();
+    await open();
+    expect($('savedSelect').hidden).toBe(true);
+    await chooseSaved([{ ...MEETING, saved }]);
+    expect(Array.from($('savedSelect').options, (o) => o.textContent)).toEqual([
+      '（会議を選んでください: 1 件）',
+      '12月16日（水） 13:00 リモート躯体検査 見本邸',
+    ]);
+    expect($('savedSelect').hidden).toBe(false);
+    expect(input('物件名').value).toBe('（仮称）見本町一丁目 計画');
+    // 手で直した値も戻す。会議の日時は予定のもの（Outlook で動かしたときのため）。
+    expect($('to').value).toBe('x@example.com');
+    expect($('date').value).toBe('2026-12-16');
+    expect($('time').value).toBe('13:00');
+    expect($('duration').value).toBe('45');
+    expect($('meetingId').value).toBe('555');
+    expect($('passcode').value).toBe('pq');
+    expect($('body').value).toContain('https://teams.microsoft.com/meet/555?p=y');
+    expect($('pageName').textContent).toBe('page.webarchive（登録した会議から）');
+    expect($('teamsStatus').textContent).toBe('登録した会議のリンク・会議 ID・パスコードを入れました。');
+    expect($('message').innerText).toContain('内容を確かめてください');
+    // 同じ会議を選び直せば、また戻せる。
+    expect($('savedSelect').value).toBe('');
+    edit($('to'), 'y@example.com');
+    const select = $('savedSelect');
+    select.value = '0';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect($('to').value).toBe('x@example.com');
+    // もう 1 つ作る前に確かめる。
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    $('teamsBtn').click();
+    expect(confirm.mock.calls[0][0]).toContain('登録した会議から開いた');
+    // 別のページを読めば、ファイル名を出し直す。
+    await choosePage(FIXTURE);
+    expect($('pageName').textContent).toBe('page.webarchive');
+  });
+
+  it('失敗の後に入力内容だけを直して押し直しても、同じ予定とみなす（2 つ目を作らせない）', async () => {
+    mocks.createMeeting = vi.fn(async () => {
+      throw new Error('通信が切れました');
+    });
+    await choosePage(FIXTURE);
+    $('teamsBtn').click();
+    await flush();
+    $('teamsBtn').click();
+    await flush();
+    edit($('cc'), 'c@example.com');
+    $('teamsBtn').click();
+    await flush();
+    const ids = mocks.createMeeting.mock.calls.map(([event]) => event.transactionId);
+    expect(new Set(ids).size).toBe(1);
+    expect(mocks.createMeeting.mock.calls[2][0].saved).toContain('c@example.com');
+  });
+
+  it('会議 ID が本文に無い・終わりの日時が無い・ファイル名が無い会議も戻す（会議 ID は読み直す）', async () => {
+    const api = mocks.api;
+    mocks.api = vi.fn(async (path) =>
+      path.includes('/meeting?') ? { joinUrl: MEETING.joinUrl, meetingId: '555', passcode: 'pq' } : api(path)
+    );
+    const saved = JSON.stringify({ v: 1, read: [['物件名', '見本邸']], overrides: [['会議の長さ', '90']] });
+    answers['/meetings'] = { meetings: [{ ...MEETING, end: '', meetingId: '', passcode: '', saved }] };
+    $('savedBtn').click();
+    await flush();
+    // 読み直しの待ち時間だけを進める。
+    vi.useFakeTimers();
+    try {
+      const select = $('savedSelect');
+      select.value = '0';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      expect(input('物件名').value).toBe('見本邸');
+      expect($('date').value).toBe('2026-12-16');
+      // 終わりの日時が無ければ、長さは残した値のまま。
+      expect($('duration').value).toBe('90');
+      expect($('pageName').textContent).toBe('（登録した会議から）');
+      expect($('teamsStatus').textContent).toContain('予定を読み直しています');
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(mocks.api).toHaveBeenCalledWith('/api/tools/remote-inspection-mail/meeting?eventId=ev1');
+      expect($('meetingId').value).toBe('555');
+      expect($('teamsStatus').textContent).toBe('登録した会議を開きました。会議 ID とパスコードを入れました。');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('日時の読めない会議も一覧に出し、日時はページの値のまま', async () => {
+    const saved = JSON.stringify({ v: 1, page: 'p.html', read: [['物件名', '見本邸']], overrides: [] });
+    await chooseSaved([{ ...MEETING, start: '', end: '', saved }]);
+    expect($('savedSelect').options[1].textContent).toBe('リモート躯体検査 見本邸');
+    expect($('date').value).toBe('');
+  });
+
+  it('入力内容を読めない会議は、戻さずに知らせる。選択を外しても何もしない', async () => {
+    await choosePage(FIXTURE);
+    await chooseSaved([{ ...MEETING, saved: '{"v":2}' }]);
+    expect($('message').innerText).toContain('入力内容を読めませんでした');
+    expect(input('物件名').value).toBe('（仮称）見本町一丁目 計画');
+    const select = $('savedSelect');
+    select.value = '';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect($('message').innerText).toContain('入力内容を読めませんでした');
+  });
+
+  it('入力内容が大きすぎれば、予定には残さずに会議を作り、そう知らせる', async () => {
+    await choosePage(FIXTURE);
+    edit(input('連絡欄'), 'あ'.repeat(10001));
+    $('teamsBtn').click();
+    await flush();
+    await flush();
+    expect(mocks.createMeeting.mock.calls[0][0]).not.toHaveProperty('saved');
+    expect($('teamsStatus').textContent).toContain('予定には残しませんでした');
+  });
+
+  it('予定が多くて全部は読めなかったときは、そう知らせる', async () => {
+    const saved = JSON.stringify({ v: 1, read: [], overrides: [] });
+    answers['/meetings'] = { meetings: [{ ...MEETING, saved }], more: true };
+    $('savedBtn').click();
+    await flush();
+    expect($('message').innerText).toContain('先の方の会議は出ていないことがあります');
+    answers['/meetings'] = { meetings: [], more: true };
+    $('savedBtn').click();
+    await flush();
+    expect($('message').innerText).toContain('見つかりませんでした');
+    expect($('message').innerText).toContain('先の方の会議は');
+  });
+
+  it('会議が無ければ知らせ、読めなければ理由を出す', async () => {
+    answers['/meetings'] = { meetings: [] };
+    $('savedBtn').click();
+    expect($('savedBtn').disabled).toBe(true);
+    await flush();
+    expect($('message').innerText).toContain('このツールで作った会議が見つかりませんでした');
+    expect($('savedSelect').hidden).toBe(true);
+    expect($('savedBtn').disabled).toBe(false);
+    answers['/meetings'] = new Error('Microsoft に届きませんでした。');
+    $('savedBtn').click();
+    await flush();
+    expect($('message').innerText).toBe('Microsoft に届きませんでした。');
+  });
+});
+
 describe('Teams 会議', () => {
   beforeEach(async () => {
     await choosePage(FIXTURE);
@@ -491,6 +664,10 @@ describe('Teams 会議', () => {
       end: '2026-12-04T11:00:00',
     });
     expect(event.transactionId).toMatch(/^[0-9a-f-]{36}$/);
+    // 前日に開き直せるよう、読んだ値と手で直した値を予定に残す。
+    const saved = JSON.parse(event.saved);
+    expect(saved).toMatchObject({ v: 1, page: 'page.webarchive', overrides: [] });
+    expect(new Map(saved.read).get('物件名')).toBe('（仮称）見本町一丁目 計画');
     expect($('joinUrl').value).toBe('https://teams.microsoft.com/meet/123456789012?p=x');
     expect($('meetingId').value).toBe('123456789012');
     expect($('teamsStatus').textContent).toBe('あなたの予定表に Teams 会議を作りました。');
@@ -553,7 +730,7 @@ describe('Teams 会議', () => {
       expect($('passcode').value).toBe('Xy7pQ2wE');
       expect($('body').value).toContain('Xy7pQ2wE');
       expect($('teamsStatus').textContent).toBe(
-        'あなたの予定表に Teams 会議を作り、会議 ID とパスコードを入れました。'
+        'あなたの予定表に Teams 会議を作りました。会議 ID とパスコードを入れました。'
       );
       await tick(60000);
       expect(reads).toHaveLength(2);
@@ -570,7 +747,7 @@ describe('Teams 会議', () => {
       expect($('teamsStatus').textContent).toMatch(/待っています（1〜2 分）…自動レコーディングを入れました。$/);
       await tick(10000);
       expect($('teamsStatus').textContent).toBe(
-        'あなたの予定表に Teams 会議を作り、会議 ID とパスコードを入れました。自動レコーディングを入れました。'
+        'あなたの予定表に Teams 会議を作りました。会議 ID とパスコードを入れました。自動レコーディングを入れました。'
       );
     });
 

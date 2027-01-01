@@ -187,7 +187,12 @@ def graph(monkeypatch):
 
     monkeypatch.setattr(microsoft_graph, "app_token", app_token)
     monkeypatch.setattr(microsoft_graph, "create_teams_meeting", create)
+    def saved(token, mailbox):
+        calls["saved"] = (token, mailbox)
+        return [{"eventId": "ev", "saved": "{}"}], False
+
     monkeypatch.setattr(microsoft_graph, "read_teams_meeting", read)
+    monkeypatch.setattr(microsoft_graph, "list_saved_meetings", saved)
     return calls
 
 
@@ -207,7 +212,61 @@ def test_meeting_is_created_in_the_signed_in_users_calendar(client, drive, graph
         "start": "2026-12-24T10:00:00",
         "end": "2026-12-24T11:00:00",
         "transaction_id": "tx-1",
+        "saved": "",
     }
+
+
+def test_meeting_keeps_the_saved_inputs(client, drive, graph):
+    drive.settings[TOOL] = {"microsoft_client_id": CLIENT_ID, "microsoft_tenant": "example.com"}
+
+    resp = client.post(f"{URL}/meeting", json={**MEETING, "saved": '{"v":1}'})
+
+    assert resp.status_code == 200
+    assert graph["create"][2]["saved"] == '{"v":1}'
+
+
+@pytest.mark.parametrize(
+    ("saved", "message"),
+    [
+        ({"v": 1}, "残す入力内容の形が違います"),
+        ({}, "残す入力内容の形が違います"),
+        ("x" * 10001, "残す入力内容が大きすぎます"),
+    ],
+)
+def test_meeting_rejects_malformed_saved_inputs(client, drive, graph, saved, message):
+    drive.settings[TOOL] = {"microsoft_client_id": CLIENT_ID, "microsoft_tenant": "example.com"}
+
+    resp = client.post(f"{URL}/meeting", json={**MEETING, "saved": saved})
+
+    assert resp.status_code == 400
+    assert message in resp.json()["error"]
+    assert "create" not in graph
+
+
+def test_saved_meetings_come_from_the_signed_in_users_calendar(client, drive, graph):
+    drive.settings[TOOL] = {"microsoft_client_id": CLIENT_ID, "microsoft_tenant": "example.com"}
+
+    resp = client.get(f"{URL}/meetings")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"meetings": [{"eventId": "ev", "saved": "{}"}], "more": False}
+    assert graph["saved"] == ("app-token", TEST_EMAIL)
+
+
+def test_saved_meetings_need_the_microsoft_settings(client, drive, graph):
+    resp = client.get(f"{URL}/meetings")
+
+    assert resp.status_code == 409
+    assert graph == {}
+
+
+def test_saved_meetings_are_for_staff_only(external_client, drive, graph):
+    drive.settings[TOOL] = {"microsoft_client_id": CLIENT_ID, "microsoft_tenant": "example.com"}
+
+    resp = external_client.get(f"{URL}/meetings")
+
+    assert resp.status_code == 403
+    assert graph == {}
 
 
 def test_meeting_needs_the_microsoft_settings(client, drive, graph):

@@ -64,6 +64,17 @@
   overflow-wrap: anywhere;
 }
 
+/* 登録した会議の選択欄。件名が長くても画面の幅に収める。 */
+.page-reading select {
+  flex: 1 1 16em;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.page-reading select[hidden] {
+  display: none;
+}
+
 /* Microsoft の設定のダイアログ。見出し（× 付き）・中身・ボタンの縦並びで、Drive のファイル
    選択（styles/components.css の .drive-picker）と同じ形にする。中身だけがスクロールする。
    スマホでは画面いっぱいに広げ、広い画面では中身に合わせた高さにする。 */

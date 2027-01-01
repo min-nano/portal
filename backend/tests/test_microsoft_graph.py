@@ -356,6 +356,123 @@ def test_meeting_link_is_read_again_until_it_appears(http):
     }
 
 
+def test_meeting_keeps_the_saved_inputs_in_an_extended_property(http):
+    http["responses"] = [
+        Resp(201, {"id": "ev", "onlineMeeting": {"joinUrl": OLD_LINK}}),
+        Resp(200, {"value": [{**ONLINE_MEETING, "recordAutomatically": True}]}),
+    ]
+
+    mg.create_teams_meeting("tok", "taro@example.com", saved='{"v":1}', **EVENT)
+
+    assert http["calls"][0][2]["singleValueExtendedProperties"] == [
+        {"id": mg.SAVED_PROPERTY, "value": '{"v":1}'}
+    ]
+
+
+def test_saved_meetings_are_listed_from_today(http):
+    prop = {"id": mg.SAVED_PROPERTY.lower(), "value": '{"v":1}'}
+    http["responses"] = [
+        Resp(
+            200,
+            {
+                "value": [
+                    {
+                        "id": "ev1",
+                        "subject": "リモート検査 見本邸",
+                        "start": {"dateTime": "2026-12-16T10:30:00.0000000", "timeZone": mg.TIME_ZONE},
+                        "end": {"dateTime": "2026-12-16T11:00:00.0000000", "timeZone": mg.TIME_ZONE},
+                        "body": {"content": INVITE_HTML},
+                        "singleValueExtendedProperties": [prop],
+                    },
+                    # ツールで作っていない予定（拡張プロパティが無い）は除く。
+                    {"id": "other", "subject": "ほかの予定", "body": {"content": ""}},
+                ],
+                "@odata.nextLink": f"{mg.GRAPH}/users/taro@example.com/calendarView?$skip=100",
+            },
+        ),
+        Resp(
+            200,
+            {
+                "value": [
+                    {"id": "ev2", "onlineMeeting": {"joinUrl": OLD_LINK}, "singleValueExtendedProperties": [prop]}
+                ]
+            },
+        ),
+    ]
+
+    meetings, more = mg.list_saved_meetings(
+        "tok", "taro@example.com", now=mg.datetime(2026, 12, 14, 16, 0, tzinfo=mg.timezone.utc)
+    )
+
+    assert more is False
+
+    assert meetings == [
+        {
+            "eventId": "ev1",
+            "subject": "リモート検査 見本邸",
+            "start": "2026-12-16T10:30:00",
+            "end": "2026-12-16T11:00:00",
+            "saved": '{"v":1}',
+            "joinUrl": mg.html.unescape(MEET),
+            "meetingId": "123456789012345",
+            "passcode": "Xy7pQ2wE",
+        },
+        {
+            "eventId": "ev2",
+            "subject": "",
+            "start": "",
+            "end": "",
+            "saved": '{"v":1}',
+            "joinUrl": OLD_LINK,
+            "meetingId": "",
+            "passcode": "",
+        },
+    ]
+    (method, url, body, headers), second = http["calls"]
+    # 日本時間の今日（UTC の 16 時は日本の翌日 1 時）の 0 時から。範囲は UTC で渡す。
+    assert method == "GET"
+    assert url.startswith(
+        "https://graph.microsoft.com/v1.0/users/taro@example.com/calendarView?"
+        "startDateTime=2026-12-14T15:00:00Z&endDateTime=2027-04-13T15:00:00Z&"
+    )
+    assert "singleValueExtendedProperties" in url and "%7B6f0b8a52" in url
+    assert headers["Prefer"] == 'outlook.timezone="Tokyo Standard Time", outlook.body-content-type="text"'
+    assert second[1] == f"{mg.GRAPH}/users/taro@example.com/calendarView?$skip=100"
+
+
+@pytest.mark.parametrize(
+    ("next_link", "more"),
+    [
+        ("https://elsewhere.example/next", False),
+        # 読む上限に達したら、まだ先があると返す。
+        (f"{mg.GRAPH}/users/taro@example.com/calendarView?$skip=1", True),
+    ],
+)
+def test_saved_meetings_stop_at_a_foreign_next_link_or_the_page_limit(http, monkeypatch, next_link, more):
+    monkeypatch.setattr(mg, "_MAX_PAGES", 1)
+    http["responses"] = [Resp(200, {"value": [], "@odata.nextLink": next_link})]
+
+    assert mg.list_saved_meetings("tok", "taro@example.com") == ([], more)
+    assert len(http["calls"]) == 1
+
+
+def test_saved_meeting_failures_are_explained_as_reading(http, monkeypatch):
+    http["responses"] = [Resp(403, {"error": {"code": "ErrorAccessDenied"}})]
+    with pytest.raises(mg.GraphError) as refused:
+        mg.list_saved_meetings("tok", "taro@example.com")
+    assert "あなたの予定表に届きません" in str(refused.value)
+
+    def cut(*_args, **_kwargs):
+        raise requests.ConnectionError("cut")
+
+    monkeypatch.setattr(mg.requests, "request", cut)
+    with pytest.raises(mg.GraphError) as lost:
+        mg.list_saved_meetings("tok", "taro@example.com")
+    assert str(lost.value) == (
+        "登録した会議の読み出しの途中で、Microsoft との通信が切れました。しばらくしてからやり直してください。"
+    )
+
+
 def test_meeting_is_read_again_later(http):
     http["responses"] = [Resp(200, {"onlineMeeting": {"joinUrl": OLD_LINK}, "body": {"content": "本文"}})]
     assert mg.read_teams_meeting("tok", "taro@example.com", "ev") == {
